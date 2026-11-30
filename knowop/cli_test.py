@@ -1204,7 +1204,10 @@ def test_connect_without_a_login_enrolls_this_computer_in_the_same_approval(
         ),
     ]
     assert ENROLL_PATH not in server.paths()
-    assert "logged in: profile alpha.knowop.ai (writer)\n" in capsys.readouterr().out
+    assert (
+        f"approved by {_EMAIL}: this computer now acts as {_EMAIL}\n"
+        "logged in: profile alpha.knowop.ai (writer)\n"
+    ) in capsys.readouterr().out
     assert _knowop("status") == 0
     assert "profile: alpha.knowop.ai\n" in capsys.readouterr().out
 
@@ -3275,19 +3278,24 @@ def test_connect_follow_follows_the_services_log_until_ctrl_c(
 ) -> None:
     terminal = _at_terminal(monkeypatch)
     folder = state_dir() / "rekursiv-ai" / "knowop" / "connect"
+    log = folder / f"ada-mac-{service.server_tag(_ACME)}.log"
+    read: list[Path] = []
+    monkeypatch.setattr(cli, "_print_log", partial(_read_from, read, cli._print_log))
     waits: list[float] = []
 
     def sleep(seconds: float) -> None:
         waits.append(seconds)
         if len(waits) > 1:
             raise KeyboardInterrupt
-        with (folder / f"ada-mac-{service.server_tag(_ACME)}.log").open("a") as file:
+        with log.open("a") as file:
             file.write("serving: host ada-mac\n")
 
     assert _knowop("login", "acme") == 0
 
     assert cli.main(["connect", "--follow"], sleep=sleep, clock=_Time().clock) == 130
 
+    # By path: on a disk that ignores case, a misspelt path still finds the log.
+    assert read == [log]
     assert terminal.lines()[-1] == "serving: host ada-mac"
     assert waits == [0.5, 0.5]
 
@@ -3714,27 +3722,43 @@ def _connect_log(name: str) -> Path:
     return log
 
 
+def _read_from(
+    read: list[Path],
+    print_log: Callable[..., None],
+    log: Path,
+    **fields: object,
+) -> None:
+    """Note the log ``knowop`` prints, then print it."""
+    read.append(log)
+    print_log(log, **fields)
+
+
 @pytest.mark.parametrize(
-    ("argv", "printed"),
+    ("argv", "host", "printed"),
     [
-        ([], "serving: one\njoined: two\nretrying: three\n"),
-        (["-n", "2"], "joined: two\nretrying: three\n"),
-        (["-n", "5"], "serving: one\njoined: two\nretrying: three\n"),
-        (["gpu1", "-n", "0"], ""),
+        ([], "ada-mac", "serving: one\njoined: two\nretrying: three\n"),
+        (["-n", "2"], "ada-mac", "joined: two\nretrying: three\n"),
+        (["-n", "5"], "ada-mac", "serving: one\njoined: two\nretrying: three\n"),
+        (["gpu1", "-n", "0"], "gpu1", ""),
     ],
 )
 def test_logs_prints_a_hosts_log_here_or_its_last_lines(
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     argv: list[str],
+    host: str,
     printed: str,
 ) -> None:
-    _connect_log("ada-mac")
-    _connect_log("gpu1")
+    logs = {name: _connect_log(name) for name in ("ada-mac", "gpu1")}
+    read: list[Path] = []
+    monkeypatch.setattr(cli, "_print_log", partial(_read_from, read, cli._print_log))
     assert _knowop("login", "acme") == 0
     capsys.readouterr()
 
     assert _knowop("logs", *argv) == 0
 
+    # By path: on a disk that ignores case, a misspelt path still finds the log.
+    assert read == [logs[host]]
     assert capsys.readouterr().out == printed
 
 
