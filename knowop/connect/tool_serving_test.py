@@ -81,6 +81,7 @@ from knowop.connect import tool_serving
 from knowop.connect.tool_serving import (
     ToolServing,
     scrubbed_host,
+    scrubbed_names,
     tool_dirs,
 )
 from knowop.lib.testing.import_graph import Counted, import_graph
@@ -1779,6 +1780,22 @@ async def test_the_daemon_program_runs_under_env_without_the_trax_context(
             *HOST_COMMAND,
         ),
     )
+
+
+async def test_the_scrub_names_what_it_is_handed_as_it_names_this_process_s_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A login shell's environment is scrubbed before the daemon takes it in."""
+    monkeypatch.setenv("TRAX_HERE", "x")
+    handed = {"PATH": "/x", "TRAX_RC": "1", "LC_TRAX_A": "", "TRACKINIZER_B": ""}
+
+    assert scrubbed_names(handed) == [
+        "KNOWOP_TOOLS_TOKEN",
+        "LC_TRAX_A",
+        "TRACKINIZER_B",
+        "TRAX_RC",
+    ]
+    assert "TRAX_HERE" in scrubbed_names()
 
 
 @pytest.mark.parametrize(

@@ -710,6 +710,31 @@ async def test_the_shell_starts_clean_with_the_trax_context_and_no_secret(
     assert not [line for line in lines if "sentinel" in line]
 
 
+async def test_the_shell_starts_with_the_login_shells_environment_under_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As VS Code's terminals inherit it; the terminal's and trax's own come last."""
+    _ = _connector(monkeypatch, _FakeSocket())
+    hosts = _hosts(monkeypatch)
+    daemon = _terminal_serving(
+        "http://box.invalid",
+        "/bin/sh",
+        trax_env={"TRACKINIZER_PROFILE": "hosted"},
+        shell_env={"FROM_RC": "1", "TERM": "dumb", "TRACKINIZER_PROFILE": "rc"},
+    )
+
+    await _terminal_run(daemon, _opened())
+
+    (launched,) = hosts.launches
+    assert launched.hosting.clean_env
+    assert launched.hosting.env == {
+        "FROM_RC": "1",
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+        "TRACKINIZER_PROFILE": "hosted",
+    }
+
+
 async def test_each_open_and_close_is_logged_once_for_this_user_only(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

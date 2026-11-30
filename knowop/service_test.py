@@ -224,6 +224,21 @@ def test_a_service_keeps_only_the_explicit_tool_capacity_settings(
     } == limits
 
 
+@pytest.mark.parametrize("manager", ["launchd", "systemd"])
+def test_a_service_keeps_the_shell_environment_s_timeout_setting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manager: Literal["launchd", "systemd"],
+) -> None:
+    """The service resolves the login shell's environment, in the time set here."""
+    monkeypatch.setenv("KNOWOP_SHELL_ENV_TIMEOUT", "30")
+
+    Services(manager=manager, folder=tmp_path / "agents", run=_Manager()).start(_ADA)
+
+    env = _definition_environment(_installed(tmp_path, manager), manager)
+    assert env["KNOWOP_SHELL_ENV_TIMEOUT"] == "30"
+
+
 def test_a_systemd_unit_restarts_on_failure_within_limits_and_appends_to_the_log(
     tmp_path: Path,
 ) -> None:

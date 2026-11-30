@@ -37,7 +37,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     import uuid
 
@@ -146,17 +146,21 @@ def tool_dirs(host: str, *, server: str) -> ServeDirs:
     return strings.ServeDirs(secrets=root / "secrets", state=root / "state")
 
 
-def scrubbed_names() -> list[str]:
+def scrubbed_names(names: Iterable[str] = os.environ) -> list[str]:
     """Return the variables no child the server asks this daemon for inherits.
 
+    Args:
+      names: The variables set: this process's, or a login shell's before the
+        daemon takes them in.
+
     Returns:
-      names: Every ``TRACKINIZER_*``, ``TRAX_*`` and ``LC_TRAX_*`` variable set here,
-        and a run's token, set or not; sorted.
+      names: Every ``TRACKINIZER_*``, ``TRAX_*`` and ``LC_TRAX_*`` variable of
+        ``names``, and a run's token, set or not; sorted.
 
     """
     return sorted(
         {
-            *(name for name in os.environ if name.startswith(_SCRUBBED_PREFIXES)),
+            *(name for name in names if name.startswith(_SCRUBBED_PREFIXES)),
             _BEARER_ENV,
         },
     )

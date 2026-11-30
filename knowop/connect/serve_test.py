@@ -57,10 +57,12 @@ from knowop.connect import (
     job_serving,
     serve,
     session_serving,
+    shell_env,
     terminal_direct_aiortc,
     terminal_serving,
     tool_serving,
 )
+from knowop.connect.shell_env import ShellEnvError
 from knowop.connect.terminal_direct_aiortc import AiortcPeer
 from knowop.connect.wake import Wake
 
@@ -331,6 +333,7 @@ def _connect(
     serve_tools: bool = True,
     token: str = "",
     jobs: bool = False,
+    user_env: bool = False,
 ) -> None:
     with pytest.raises(KeyboardInterrupt):
         serve.connect_host(
@@ -342,6 +345,7 @@ def _connect(
             sleep=waits,
             token=token,
             jobs=jobs,
+            user_env=user_env,
         )
 
 
@@ -549,6 +553,116 @@ def test_a_connect_that_runs_tools_here_starts_agents_here_too(
         f"serving: host dev-box at {_SERVER} (terminals, tools and agents)"
         in capsys.readouterr().out.splitlines()
     )
+
+
+class _Resolver:
+    """Stands in for ``shell_env.resolved``: counts its calls and the threads then."""
+
+    def __init__(self, answer: dict[str, str] | ShellEnvError) -> None:
+        self.answer = answer
+        self.threads: list[int] = []
+
+    def __call__(self, env: Mapping[str, str]) -> dict[str, str]:
+        assert env is os.environ
+        self.threads.append(threading.active_count())
+        if isinstance(self.answer, ShellEnvError):
+            raise self.answer
+        return self.answer
+
+
+def test_a_service_takes_in_the_login_shells_environment_before_any_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Once: agents, tool workers and jobs inherit it, and terminals get it laid over.
+
+    A name the scrub withholds keeps the daemon's own value, or stays unset.
+    """
+    server = _Server()
+    _on(server, monkeypatch)
+    _stdin(monkeypatch, "")
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    resolver = _Resolver(
+        {
+            "FROM_RC": "1",
+            "PATH": "/rc/bin",
+            "TRAX_HOST_TERMINAL_DIRECT": "1",
+            "TRACKINIZER_PROFILE": "rc",
+        },
+    )
+    monkeypatch.setattr(shell_env, "resolved", resolver)
+    terminals = Mock(wraps=terminal_serving.TerminalServing)
+    monkeypatch.setattr(terminal_serving, "TerminalServing", terminals)
+    before = threading.active_count()
+
+    _connect(_Waits(server.asked("/sessions/wait", "/terminals/wait")), user_env=True)
+
+    assert resolver.threads == [before]
+    assert (os.environ["FROM_RC"], os.environ["PATH"]) == ("1", "/rc/bin")
+    assert os.environ["TRAX_HOST_TERMINAL_DIRECT"] == "0"
+    assert "TRACKINIZER_PROFILE" not in os.environ
+    assert terminals.call_args.kwargs["shell_env"] == {
+        "FROM_RC": "1",
+        "PATH": "/rc/bin",
+    }
+    assert "knowop: shell environment: resolved\n" in capsys.readouterr().err
+
+
+def test_a_login_shell_that_fails_is_said_and_the_host_serves_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = _Server()
+    _on(server, monkeypatch)
+    _stdin(monkeypatch, "")
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    kept = dict(os.environ)
+    timed_out = ShellEnvError("Unable to resolve your shell environment in time.")
+    monkeypatch.setattr(shell_env, "resolved", _Resolver(timed_out))
+    terminals = Mock(wraps=terminal_serving.TerminalServing)
+    monkeypatch.setattr(terminal_serving, "TerminalServing", terminals)
+
+    _connect(_Waits(server.asked("/sessions/wait")), user_env=True)
+
+    assert dict(os.environ) == kept
+    assert terminals.call_args.kwargs["shell_env"] == {}
+    assert (
+        "knowop: Unable to resolve your shell environment in time.\n"
+        in capsys.readouterr().err
+    )
+
+
+def test_a_connect_from_a_shell_or_a_join_alone_resolves_no_login_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shell's connect has that shell's environment already, as VS Code's CLI does."""
+    server = _Server()
+    _on(server, monkeypatch)
+    _stdin(monkeypatch, "")
+    resolver = _Resolver({})
+    monkeypatch.setattr(shell_env, "resolved", resolver)
+
+    with pytest.raises(KeyboardInterrupt):
+        serve.connect_host(
+            "dev-box",
+            server=_SERVER,
+            signed_in=None,
+            sandbox=False,
+            serve_tools=True,
+            sleep=_Waits(server.asked("/sessions/wait")),
+        )
+    serve.connect_host(
+        "dev-box",
+        server=_SERVER,
+        signed_in=None,
+        sandbox=False,
+        serve_tools=True,
+        sleep=_Waits(_never),
+        join_only=True,
+        user_env=True,
+    )
+
+    assert resolver.threads == []
 
 
 def test_ctrl_c_releases_the_host_before_the_interrupt_goes_on(
@@ -970,7 +1084,7 @@ def test_the_terminal_server_names_the_server_and_the_profile_but_holds_no_key()
     save_profile("hosted", Profile(url=_SERVER, api_key=_PROFILE_KEY))
     joined = JoinResponse(host_id=_HOST_ID, credential=_CREDENTIAL)
 
-    daemon = serve._terminal_serving("dev-box", _SERVER, joined)
+    daemon = serve._terminal_serving("dev-box", _SERVER, joined, shell_env={})
 
     assert daemon.trax_env == {
         "LC_TRAX_SERVER": _SERVER,
@@ -1067,7 +1181,12 @@ def test_a_pipe_closed_without_a_token_holds_none(
 def test_a_server_url_with_credentials_is_never_exported_to_the_shell() -> None:
     joined = JoinResponse(host_id=_HOST_ID, credential=_CREDENTIAL)
 
-    daemon = serve._terminal_serving("gx10", "https://u:pw@server.test", joined)
+    daemon = serve._terminal_serving(
+        "gx10",
+        "https://u:pw@server.test",
+        joined,
+        shell_env={},
+    )
 
     assert "LC_TRAX_SERVER" not in daemon.trax_env
     assert "pw" not in repr(daemon.trax_env)
