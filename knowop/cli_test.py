@@ -271,6 +271,9 @@ class _Served:
     jobs: bool = False
     results_max: int = 256 * 2**20
     join_only: bool = False
+    user_env: bool = False
+    """Whether the host takes in the login shell's environment."""
+
     signed_in_to: str = field(default="", compare=False)
     """The server of the login the host signs in with; empty for none. Left out of
     comparisons: the tests that compare whole calls ask what was served."""
@@ -315,6 +318,7 @@ class _Host:
         jobs: bool = False,
         results_max: int = 0,
         join_only: bool = False,
+        user_env: bool = False,
     ) -> None:
         for _ in range(self.waits):
             sleep(15.0)
@@ -340,6 +344,7 @@ class _Host:
                 jobs=jobs,
                 results_max=results_max,
                 join_only=join_only,
+                user_env=user_env,
                 signed_in_to=signed_in_to,
                 given=token,
             ),
@@ -3341,6 +3346,31 @@ def test_the_services_own_run_exits_0_on_a_refusal_no_restart_can_change(
     assert _knowop("connect") == 1
 
 
+@pytest.mark.parametrize(
+    ("argv", "user_env"),
+    [
+        (["--foreground"], False),
+        (["--foreground", "--force-user-env"], True),
+        ([_ACME, "--name", "ada-mac", "--log-file", "LOG"], True),
+    ],
+    ids=["from a shell", "forced", "its service"],
+)
+def test_only_a_service_or_a_forced_connect_takes_in_the_login_shells_environment(
+    host: _Host,
+    tmp_path: Path,
+    argv: list[str],
+    *,
+    user_env: bool,
+) -> None:
+    """A connect run from a shell has that shell's environment, as VS Code's CLI does."""
+    assert _knowop("login", "acme") == 0
+    log = str(tmp_path / "ada-mac.log")
+
+    assert _knowop("connect", *(log if word == "LOG" else word for word in argv)) == 0
+
+    assert [served.user_env for served in host.connects] == [user_env]
+
+
 def test_the_services_own_run_never_logs_in(
     server: _Server,
     tmp_path: Path,
@@ -3632,7 +3662,7 @@ def test_connect_starts_no_agents_for_other_accounts(
 
 
 _CONNECT_HELP: Final = """\
-usage: knowop connect [-h] [--name NAME] [--no-exec] [--sandbox] [--jobs] [--job-results-max SIZE] [--foreground] [--follow] [ORG|URL]
+usage: knowop connect [-h] [--name NAME] [--no-exec] [--sandbox] [--jobs] [--job-results-max SIZE] [--foreground] [--force-user-env] [--follow] [ORG|URL]
 
 Connect this computer and serve its terminals, and its tools to the server's assistant. At a terminal, join here, then serve it from a user service (launchd on macOS, systemd on Linux) that keeps running in the background and starts again at login; knowop logs -f follows it and knowop disconnect stops it. Elsewhere, and with --foreground, serve here until Ctrl-C. When knowop is not logged in to
 the server, log in first: the same approval enrolls and confirms this computer. An enrollment token piped to stdin joins instead, with no login, in the foreground.
@@ -3649,6 +3679,7 @@ options:
   --job-results-max SIZE
                         with --jobs: the most result bytes one job sends back (default 256M); larger results stay on this computer
   --foreground          serve in this terminal until Ctrl-C, installing no service
+  --force-user-env      with --foreground, still give agents, tools and terminals the login shell's environment, as a service does
   --follow              once the service runs, follow its log until Ctrl-C
 """
 """``knowop connect --help`` on a terminal wide enough to wrap none of it."""

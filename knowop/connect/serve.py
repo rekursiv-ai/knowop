@@ -13,7 +13,8 @@ own.
 Once joined the daemon serves terminals (``terminal_serving.py``), sagent's tools
 (``tool_serving.py``) and the agent processes the server starts here
 (``session_serving.py``), in the foreground, until the host is revoked, a newer
-connect of it takes over, or Ctrl-C releases it.
+connect of it takes over, or Ctrl-C releases it. A service's run first takes in the
+login shell's environment (``shell_env.py``), which each of them then starts with.
 
 With ``jobs`` it also runs the jobs its account submits with ``knowop job submit
 --host`` (``job_serving.py``). That needs a memory cap systemd enforces, which is
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING, Final, TextIO
 from urllib.parse import urlsplit
 
 import functools
+import os
 import select
 import sys
 import time
@@ -41,12 +43,13 @@ from trackinizer.trax.profile import profile_for_server, read_profile
 from trackinizer.trax.render import echo
 from treekle import from_plain
 
+from knowop.connect import shell_env
 from knowop.connect.wake import Wake
 from knowop.hosts import taken_name_error
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from trackinizer.trax import login
     from trackinizer.wire import wire_host_job
@@ -105,6 +108,7 @@ def connect_host(
     jobs: bool = False,
     results_max: int = 256 * 2**20,
     join_only: bool = False,
+    user_env: bool = False,
 ) -> None:
     """Join ``name`` on ``server`` and serve it until it is revoked or interrupted.
 
@@ -128,6 +132,9 @@ def connect_host(
       join_only: Join once, unless a credential is saved, and serve nothing: what
         a service would refuse (a jobs cap, another account's host, a token)
         shows here, and the service then serves from the saved credential.
+      user_env: Whether the daemon first takes in the login shell's environment
+        (:mod:`shell_env`), as a service started at login does; a connect run
+        from a shell has that shell's already.
 
     Raises:
       ClientError: The login was denied or expired, the token was refused, the
@@ -135,10 +142,18 @@ def connect_host(
         for where no memory cap holds or no account is signed in.
 
     """
+    shell = _shell_env() if user_env and not join_only else {}
+    os.environ.update(shell)
     offer = _job_offer() if jobs else None
     tools = serve_tools and tool_serving.can_serve()
     wake = Wake()
-    terminals = functools.partial(_terminal_serving, name, server, wake=wake)
+    terminals = functools.partial(
+        _terminal_serving,
+        name,
+        server,
+        wake=wake,
+        shell_env=shell,
+    )
     if not join_only:
         terminals = functools.partial(terminals, direct=_direct_link())
         wake.start()
@@ -226,6 +241,21 @@ def _speaks_soon(stdin: TextIO) -> bool:
     return bool(poller.poll(_STDIN_WAIT_SEC * 1000))
 
 
+# Taken in once, before any thread starts: every child the daemon starts inherits it,
+# as one started from a shell inherits that shell's, and no thread reads the
+# environment while it changes. A name the scrub withholds keeps the daemon's own value.
+def _shell_env() -> dict[str, str]:
+    """Return the login shell's environment less what no child inherits; say how it went."""
+    try:
+        resolved = shell_env.resolved(os.environ)
+    except shell_env.ShellEnvError as error:
+        echo(f"knowop: {error}", err=True)
+        return {}
+    echo("knowop: shell environment: resolved", err=True)
+    withheld = set(tool_serving.scrubbed_names(resolved))
+    return {name: value for name, value in resolved.items() if name not in withheld}
+
+
 def _terminal_serving(
     name: str,
     url: str,
@@ -233,6 +263,7 @@ def _terminal_serving(
     *,
     direct: PeerFactory | None = None,
     wake: Wake | None = None,
+    shell_env: Mapping[str, str],
 ) -> TerminalServing:
     """Make the terminal server for a joined host; its shells name the server."""
     # A URL with credentials in it would be sent to every ssh server by ``SendEnv LC_*``.
@@ -245,6 +276,7 @@ def _terminal_serving(
         credential=joined.credential,
         credential_client=lambda key: Client(url, api_key=key),
         trax_env=trax_env,
+        shell_env=shell_env,
         direct=direct,
         wake=wake,
     )

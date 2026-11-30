@@ -15,7 +15,9 @@ by this user only, each time it starts. Its environment is ``PATH``, ``LANG``, `
 installing shell, so CLIs resolve as they did there and sagent selects the same
 providers. Launchd's own ``PATH`` is ``/usr/bin:/bin:/usr/sbin:/sbin``. The service
 also gets the variables the per-user folders are read from, so the host finds the
-login and credential the shell would.
+login and credential the shell would, and ``KNOWOP_SHELL_ENV_TIMEOUT``. As its run
+starts, it takes in the login shell's whole environment (``connect/shell_env.py``),
+which no definition holds.
 
 Both managers append the host's output to one log,
 ``state_dir()/rekursiv-ai/knowop/connect/NAME-TAG.log``, which the host keeps under
@@ -571,9 +573,11 @@ _SHELL_ENVIRONMENT_VARIABLES: Final = frozenset(
         "KNOWOP_TOOL_ACTIVE_CALLS",
         "KNOWOP_TOOL_QUEUED_CALLS",
         "KNOWOP_TOOL_QUEUED_MIB",
+        "KNOWOP_SHELL_ENV_TIMEOUT",
     },
 )
-"""Non-secret shell variables for CLI selection, providers, and tool limits."""
+"""Non-secret shell variables for CLI selection, providers, tool limits, and the
+login shell's time to answer (``shell_env.py``)."""
 
 
 # The end alone: a crash loop writes its traceback every 10 s.

@@ -189,6 +189,7 @@ class Flags(Protocol):
     jobs: bool
     job_results_max: str
     foreground: bool
+    force_user_env: bool
     follow: bool
     log_file: str
     json: bool
@@ -496,6 +497,14 @@ def _add_connect_arguments(parser: argparse.ArgumentParser) -> None:
         "--foreground",
         action="store_true",
         help="serve in this terminal until Ctrl-C, installing no service",
+    )
+    parser.add_argument(
+        "--force-user-env",
+        action="store_true",
+        help=(
+            "with --foreground, still give agents, tools and terminals the login "
+            "shell's environment, as a service does"
+        ),
     )
     parser.add_argument(
         "--follow",
@@ -1345,6 +1354,8 @@ def _serve(
             jobs=flags.jobs,
             results_max=_size(flags.job_results_max),
             join_only=join_only,
+            # Only a service's own run starts with none of the person's shell.
+            user_env=bool(flags.log_file) or flags.force_user_env,
         )
     except _ConnectInterrupted as stopped:
         echo(f"knowop: connect stopped by {stopped}", err=True)

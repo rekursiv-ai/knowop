@@ -116,6 +116,7 @@ def _terminal_serving(
     *shell: str,
     client: _Client | None = None,
     trax_env: dict[str, str] | None = None,
+    shell_env: dict[str, str] | None = None,
     direct: PeerFactory | None = None,
 ) -> TerminalServing:
     return TerminalServing(
@@ -124,6 +125,7 @@ def _terminal_serving(
         credential=_CREDENTIAL,
         credential_client=lambda _key: client or _Client([]),
         trax_env=trax_env or {},
+        shell_env=shell_env or {},
         shell=shell,
         direct=direct,
         run=_no_systemd,

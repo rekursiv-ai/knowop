@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Protocol
 
 import asyncio
@@ -62,7 +63,7 @@ from knowop.connect.wake import Listener, Wake
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from knowop.connect.terminal_direct import PeerFactory
 
@@ -111,6 +112,9 @@ class TerminalServing:
       credential: The host credential, sent as a bearer on each socket.
       credential_client: Returns a client that sends the given credential.
       trax_env: The trax context every shell starts with, which names no secret.
+      shell_env: The login shell's environment (``shell_env.py``), which every
+        shell starts with beneath its own, as VS Code's terminals do; empty when
+        the daemon took in none.
       shell: The command a terminal runs; the user's login shell when empty.
       direct: Makes the peer that answers a browser's offer of a direct link; ``None``
         when no WebRTC library is installed, which keeps every terminal on the relay.
@@ -129,6 +133,7 @@ class TerminalServing:
         credential: str,
         credential_client: Callable[[str], TerminalClient],
         trax_env: dict[str, str],
+        shell_env: Mapping[str, str] = MappingProxyType({}),
         shell: Sequence[str] = (),
         direct: PeerFactory | None = None,
         wake: Wake | None = None,
@@ -142,6 +147,7 @@ class TerminalServing:
         self._client_for = credential_client
         self.trax_env = trax_env
         """The trax context every shell starts with."""
+        self._shell_env = shell_env
         self._shell = list(shell)
         self._scoping = Scoping(run)
         self._stop = threading.Event()
@@ -583,10 +589,12 @@ class TerminalServing:
             await router.close()
             await shell.close()
 
-    # A shell starts clean, so this and the essentials are all it has.
+    # A shell starts clean, so this and the essentials are all it has. The login shell's
+    # environment holds what the person's own startup files set, secrets among it.
     def _env(self, opened: TerminalWait) -> dict[str, str]:
-        """Return the environment laid over the child's; no secret in it."""
+        """Return the environment laid over the child's: the login shell's, then ours."""
         env = {
+            **self._shell_env,
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
             **self.trax_env,
