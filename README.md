@@ -55,8 +55,8 @@ restrictions you need.
 `knowop connect` prints a code; approve it in your browser, on any device. That one
 approval logs you in, enrolls this computer and confirms it. The computer's terminal
 then opens in the web app, its files can be browsed there (read-only, as you), and
-it serves sagent's tools (the shell and your files, as you) to the server's
-assistant; `--no-exec` serves the terminal and files only. A published install
+it serves sagent's tools (the shell and your files, as you) to your own agents,
+which reach it with your keys alone; `--no-exec` serves the terminal and files only. A published install
 has no tools to serve until sagent's host code ships in its wheel: `knowop
 connect` then says so and reports none. `knowop connect acme` does the same on
 `https://acme.knowop.ai`. A computer with no browser, such as a box, pipes an
@@ -220,7 +220,7 @@ home folder each keep their own.
 | Command | Does |
 |---|---|
 | `knowop login [ORG\|URL]` | Logs in with a code approved in a browser and saves the key. |
-| `knowop connect [ORG\|URL] [--name N] [--no-exec] [--sandbox] [--jobs [--job-results-max SIZE]] [--foreground [--force-user-env]] [--follow]` | Logs in first unless knowop is logged in to that server or a token is piped in, enrolling and confirming this computer in the same approval; then serves its terminal, and the assistant's commands unless `--no-exec`. At a terminal it serves from a user service that starts again at login, and `--follow` then follows its log; elsewhere, and with `--foreground`, until Ctrl-C. No server means knowop's own, else `https://alpha.knowop.ai`. `--name` names the host, and is kept for that server so later commands mean it; default the name kept, else this computer's short host name ([On a shared computer](#on-a-shared-computer)). `--sandbox` records that the computer is disposable. `--jobs` also runs your account's `knowop job submit --host` jobs, each under a memory cap; it needs systemd's user manager. |
+| `knowop connect [ORG\|URL] [--name N] [--no-exec] [--sandbox] [--jobs [--job-results-max SIZE]] [--foreground [--force-user-env]] [--follow]` | Logs in first unless knowop is logged in to that server or a token is piped in, enrolling and confirming this computer in the same approval; then serves its terminal, and your agents' commands unless `--no-exec`. At a terminal it serves from a user service that starts again at login, and `--follow` then follows its log; elsewhere, and with `--foreground`, until Ctrl-C. No server means knowop's own, else `https://alpha.knowop.ai`. `--name` names the host, and is kept for that server so later commands mean it; default the name kept, else this computer's short host name ([On a shared computer](#on-a-shared-computer)). `--sandbox` records that the computer is disposable. `--jobs` also runs your account's `knowop job submit --host` jobs, each under a memory cap; it needs systemd's user manager. |
 | `knowop menubar` | Shows the knowop mark in the macOS menu bar until Quit, which stops this computer's connect services too; `knowop connect` starts it at login. |
 | `knowop logs [NAME] [-f] [-n N]` | Prints the log of NAME's connect service on this computer (default this computer's name), its last N lines, or follows it until Ctrl-C. A host connected from another computer keeps its log there. |
 | `knowop status [--json]` | Prints, for each server knowop is logged in to (the one its commands use first), the profile, the server, your account and role, your computers with whether each is online, the knowop version and process serving each one online, and the agent processes live on each; and this computer's connect services with their flags, and whether each is turned off (macOS Login Items). On macOS, the menu bar: running, stopped, or failing with its exit code and its last log line. `--json` prints the same as one JSON object, one entry per login. Exits 1 when not logged in, or when a server refuses its login's key. |
@@ -258,7 +258,7 @@ computer. Terminals use the server relay when a direct link is unavailable.
 |---|---|
 | `cli.py` | The `knowop` command. |
 | `service.py` | The user service `knowop connect` installs: launchd's or systemd's. |
-| `connect/` | The daemon `knowop connect` runs: terminals, sagent's tools for the assistant, the agent processes the server asks for (`session_serving.py`), and with `--jobs` your jobs (`job_serving.py`). |
+| `connect/` | The daemon `knowop connect` runs: terminals, sagent's tools for your agents, the agent processes the server asks for (`session_serving.py`), and with `--jobs` your jobs (`job_serving.py`). |
 | `process/` | The agent process `knowop run` runs: sagent in-process, live in Chat. |
 | `agent/` | What the agent process needs to continue a stored session here. |
 | `jobs/` | The job runner `knowop job` hands to. |

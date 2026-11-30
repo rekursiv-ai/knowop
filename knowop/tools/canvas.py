@@ -178,8 +178,8 @@ class CanvasClient(Protocol):
         """Ask the owner's open page for a picture of a canvas."""
         ...
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
-        """List the account's hosts; only the configured assistant names an ``owner``."""
+    def terminal_hosts(self) -> TerminalHosts:
+        """List the account's hosts."""
         ...
 
     def set_preferences(

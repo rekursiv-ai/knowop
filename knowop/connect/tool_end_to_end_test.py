@@ -170,8 +170,8 @@ class _Socket:
 class _Relay:
     """Trackinizer's relay without its routes: a real relay and line reader on a port.
 
-    Every host it knows is the asker's, confirmed and serving tools, until a test
-    takes it out of ``allowed``.
+    Every host it knows is Ada's, the account of the one key it takes, confirmed and
+    serving tools, until a test takes it out of ``allowed``.
     """
 
     def __init__(
@@ -236,7 +236,7 @@ class _Relay:
         }
 
     def host(self, name: str = _NAME) -> _Host:
-        """Know a host of the asker's, confirmed and serving tools."""
+        """Know a host of Ada's, confirmed and serving tools."""
         found = _Host(name=name)
         self.hosts[name] = found
         self.allowed.add(found.id)
@@ -254,12 +254,7 @@ class _Relay:
         relay = self.relay
         assert relay is not None
         if (agent := _AGENT_PATH.fullmatch(url.path)) is not None:
-            await self._agent(
-                relay,
-                socket,
-                unquote(agent["name"]),
-                asker=query["asker"][0],
-            )
+            await self._agent(relay, socket, unquote(agent["name"]))
         elif (mux := _MUX_PATH.fullmatch(url.path)) is not None:
             host_id = uuid.UUID(mux["host"])
             transport = ToolMux(websocket.send)
@@ -277,14 +272,7 @@ class _Relay:
         else:
             await socket.close(wire_terminals.CLOSE_REFUSED, "no such route")
 
-    async def _agent(
-        self,
-        relay: ToolRelay,
-        socket: _Socket,
-        name: str,
-        *,
-        asker: str,
-    ) -> None:
+    async def _agent(self, relay: ToolRelay, socket: _Socket, name: str) -> None:
         host = self.hosts[name]
         if host.id not in self.allowed:
             await socket.close(wire_terminals.CLOSE_REFUSED, f"{name} is not confirmed")
@@ -293,9 +281,9 @@ class _Relay:
             connection = relay.join(
                 host.id,
                 agent=socket,
-                asker=asker,
+                asker=_ADA,
                 api_key_id=_KEY,
-                inbound=self._gated(relay, asker=asker, host=name),
+                inbound=self._gated(relay, asker=_ADA, host=name),
             )
         except (ToolConnectionBusyError, ToolConnectionUnavailableError) as error:
             await socket.close(wire_terminals.CLOSE_REFUSED, str(error))
@@ -455,9 +443,8 @@ def _link(
             await dial_allowed.wait()
         return await dial_tools(
             relay.url,
-            api_key="assistant-key",
+            api_key="ada-key",
             host=host,
-            asker=_ADA,
             limit=MAX_LINE_BYTES,
         )
 
@@ -764,11 +751,8 @@ async def test_full_agent_socket_budget_recovers_without_interrupting_work(
         physical = relay.mux[host.id]
         running = _running(endpoint, "Bash")
         await _until(gate.started.is_set)
-        socket_url = (
-            relay.url.replace("http:", "ws:")
-            + TOOLS_WS_PATH.format(name=host.name)
-            + "?asker="
-            + _ADA
+        socket_url = relay.url.replace("http:", "ws:") + TOOLS_WS_PATH.format(
+            name=host.name,
         )
         parked = [
             await idle.enter_async_context(connect_socket(socket_url))
