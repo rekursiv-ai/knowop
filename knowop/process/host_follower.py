@@ -1,6 +1,6 @@
 """Discover eligible hosts and connect a run to only the ones its tools use.
 
-The server lists the hosts of the key's account, or those of an assistant's asker.
+The server lists the hosts of the key's account, and no one else's.
 Listing needs no tool link. Selecting a host adds a native sagent link that stays
 until the host becomes ineligible or the run ends. A host marked offline still
 keeps an existing link so a pending call can survive a disconnect. An unchanged
@@ -65,18 +65,12 @@ _REVOKED: Final = 401
 class HostLister(Protocol):
     """The ``Client`` methods that list an account's hosts and wait on their change."""
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
-        """List the hosts of ``owner``, whom only the configured assistant names."""
+    def terminal_hosts(self) -> TerminalHosts:
+        """List the account's hosts."""
         ...
 
-    def hosts_version(
-        self,
-        *,
-        since: int | None,
-        wait_sec: float,
-        owner: str | None = None,
-    ) -> HostsVersion:
-        """Hold for the version of ``owner``'s host list to move from ``since``."""
+    def hosts_version(self, *, since: int | None, wait_sec: float) -> HostsVersion:
+        """Hold for the version of the account's host list to move from ``since``."""
         ...
 
 
@@ -89,8 +83,6 @@ class HostFollower(AsyncResource):
       url: The server's base URL, which each host's tools are dialed through.
       api_key: The key sent to the server and shown nowhere.
       remote: The session whose links follow the list.
-      asker: The email the configured assistant follows the hosts of; ``None`` for
-        the key's own account.
       keep: The links set beside the listed hosts each time: those sagent built.
       own_host: The host the agent runs on, left out of the listing; empty for none.
 
@@ -115,7 +107,6 @@ class HostFollower(AsyncResource):
         url: str,
         api_key: str,
         remote: RemoteSession,
-        asker: str | None = None,
         keep: Sequence[Link] = (),
         own_host: str,
     ) -> None:
@@ -123,7 +114,6 @@ class HostFollower(AsyncResource):
         self._client = client
         self._url = url
         self._api_key = api_key
-        self._asker = asker
         self._remote = remote
         self._keep = tuple(keep)
         self._own_host = own_host
@@ -231,16 +221,13 @@ class HostFollower(AsyncResource):
         changed = await _off_loop(
             partial(
                 self._client.hosts_version,
-                owner=self._asker,
                 since=since,
                 wait_sec=self.config.wait_sec,
             ),
         )
         if changed.version == since:
             return
-        listed = await _off_loop(
-            partial(self._client.terminal_hosts, owner=self._asker),
-        )
+        listed = await _off_loop(self._client.terminal_hosts)
         self._listed = {
             m.name: m.status
             for m in listed.hosts
@@ -266,7 +253,6 @@ class HostFollower(AsyncResource):
                             self._url,
                             api_key=self._api_key,
                             host=name,
-                            asker=self._asker,
                             limit=MAX_LINE_BYTES,
                         ),
                         name=name,

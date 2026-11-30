@@ -97,7 +97,7 @@ _UNNAMED: Final = _Unnamed()
 class KnowOpClient(KnowHostClient, ProcessClient, Protocol):
     """The server calls used by KnowOp."""
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
+    def terminal_hosts(self) -> TerminalHosts:
         """List the person's hosts."""
         ...
 

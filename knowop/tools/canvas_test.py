@@ -155,8 +155,7 @@ class _Client:
             },
         )
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
-        assert owner is None
+    def terminal_hosts(self) -> TerminalHosts:
         self._answer("hosts", None)
         return TerminalHosts(hosts=self.hosts)
 

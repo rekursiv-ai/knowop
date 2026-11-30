@@ -132,8 +132,7 @@ class _Client:
         self.puts.append((path, body))
         return None
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
-        assert owner is None
+    def terminal_hosts(self) -> TerminalHosts:
         return TerminalHosts(hosts=self.hosts)
 
     def session_start(self, body: SessionStart) -> SessionStartResponse:

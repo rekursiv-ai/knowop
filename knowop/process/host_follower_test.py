@@ -118,13 +118,11 @@ class _Client:
     refusing_code: str = ""
     """The code the refusal's body names; ``""`` for none, as an edge's own."""
 
-    asked: list[str | None] = field(default_factory=list[str | None])
-    """The ``owner`` of each listing."""
+    asked: int = 0
+    """How many listings there have been."""
 
-    waited: list[tuple[int | None, str | None]] = field(
-        default_factory=list[tuple[int | None, str | None]],
-    )
-    """The ``since`` and ``owner`` of each wait, as it started."""
+    waited: list[int | None] = field(default_factory=list[int | None])
+    """The ``since`` of each wait, as it started."""
 
     held: list[bool] = field(default_factory=list[bool])
     """Whether each wait that answered was held to its end."""
@@ -152,25 +150,19 @@ class _Client:
         """Write the hosts, as a route does, and move the version on."""
         self.change(hosts=hosts, version=self.version + 1)
 
-    def terminal_hosts(self, *, owner: str | None = None) -> TerminalHosts:
+    def terminal_hosts(self) -> TerminalHosts:
         with self.changed:
             self._came_on(threading.current_thread())
             self._refuse()
-            self.asked.append(owner)
+            self.asked += 1
             self.changed.notify_all()
             return TerminalHosts(hosts=self.hosts)
 
-    def hosts_version(
-        self,
-        *,
-        since: int | None,
-        wait_sec: float,
-        owner: str | None = None,
-    ) -> HostsVersion:
+    def hosts_version(self, *, since: int | None, wait_sec: float) -> HostsVersion:
         with self.changed:
             self._came_on(threading.current_thread())
-            self.waited.append((since, owner))
-            self.listed_by.append(len(self.asked))
+            self.waited.append(since)
+            self.listed_by.append(self.asked)
             self.changed.notify_all()
             self._refuse()
             moved = self.changed.wait_for(
@@ -214,8 +206,8 @@ class _Daemons:
 
     connects: dict[str, int] = field(default_factory=dict[str, int])
     calls: dict[str, list[Call]] = field(default_factory=dict[str, list[Call]])
-    dialed: list[tuple[str, str, str, str | None]] = field(
-        default_factory=list[tuple[str, str, str, str | None]],
+    dialed: list[tuple[str, str, str]] = field(
+        default_factory=list[tuple[str, str, str]],
     )
     answer: bool = False
     names: tuple[str, ...] = ()
@@ -273,10 +265,9 @@ class _Daemons:
         api_key: str,
         host: str,
         limit: int,
-        asker: str | None = None,
     ) -> Streams:
         """Reach ``host``'s fake over an in-process socket pair, as a dial would."""
-        self.dialed.append((url, api_key, host, asker))
+        self.dialed.append((url, api_key, host))
         self.limits.append(limit)
         if host not in self.names:
             raise ConnectionRefusedError(host)
@@ -309,7 +300,6 @@ async def _follower(
     *,
     wait_sec: float = 3600,
     retry_sec: float = 3600,
-    asker: str | None = "ada@x.y",
     keep: Sequence[Link] = (),
     own_host: str = "",
 ) -> AsyncGenerator[HostFollower]:
@@ -317,8 +307,7 @@ async def _follower(
         HostFollower.Config(wait_sec=wait_sec, retry_sec=retry_sec),
         client=client,
         url="https://relay.example",
-        api_key="assistant-key",
-        asker=asker,
+        api_key="process-key",
         remote=remote,
         keep=keep,
         own_host=own_host,
@@ -329,6 +318,21 @@ async def _follower(
     finally:
         # The waits it left held end now, so no thread outlives the test.
         client.change(closed=True)
+
+
+@pytest.mark.asyncio
+async def test_a_follower_not_yet_opened_offers_no_host() -> None:
+    async with RemoteSession([]) as remote:
+        follower = HostFollower(
+            HostFollower.Config(),
+            client=_Client(hosts=[_host("gx10")]),
+            url="https://relay.example",
+            api_key="process-key",
+            remote=remote,
+            own_host="",
+        )
+
+        assert follower.unconnected == {}
 
 
 @pytest.mark.asyncio
@@ -350,7 +354,7 @@ async def test_it_follows_the_hosts_the_person_may_use() -> None:
             "laptop": "online",
         }
         assert not remote.endpoints()
-        assert client.asked == ["ada@x.y"]
+        assert client.asked == 1
 
         client.bump([_host("laptop"), _host("mini")])
         await _listed(client, 2)
@@ -383,7 +387,7 @@ async def test_discovering_hosts_does_not_open_tool_links(
         assert "gx10  up" in shown.text()
         assert "Schema:" in schema.text()
         assert list(remote.endpoints()) == ["gx10"]
-        assert [host for _, _, host, _ in daemons.dialed] == ["gx10"]
+        assert [host for _, _, host in daemons.dialed] == ["gx10"]
 
         mixed = await tool.call(context, {}).result
         assert "gx10  up" in mixed.text()
@@ -424,22 +428,6 @@ async def test_an_unknown_host_does_not_dial_and_a_silent_host_times_out(
         assert not remote.endpoints()
         with pytest.raises(ValueError, match="tool link to slow did not connect"):
             _ = await tool.call(context, {"endpoint": "slow"}).result
-
-
-@pytest.mark.asyncio
-async def test_with_no_asker_it_follows_the_keys_own_account_and_dials_as_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _Client(hosts=[_host("gx10")])
-    async with (
-        _daemons(monkeypatch, "gx10") as daemons,
-        RemoteSession([], retry_sec=0.01) as remote,
-        _follower(client, remote, asker=None) as follower,
-    ):
-        await follower.activate("gx10")
-
-    assert (client.asked, client.waited[0]) == ([None], (None, None))
-    assert daemons.dialed == [("https://relay.example", "assistant-key", "gx10", None)]
 
 
 @pytest.mark.asyncio
@@ -490,7 +478,7 @@ async def test_a_host_that_joins_mid_session_shows_up_without_a_poll() -> None:
         assert list(follower.unconnected) == ["gx10", "laptop"]
         # Its waits hold for an hour, and the host came in well under a second.
         assert asyncio.get_running_loop().time() - started < 1
-        assert client.waited == [(None, "ada@x.y"), (7, "ada@x.y"), (8, "ada@x.y")]
+        assert client.waited == [None, 7, 8]
 
 
 @pytest.mark.asyncio
@@ -500,9 +488,9 @@ async def test_an_idle_follower_asks_once_per_wait_and_lists_nothing_more() -> N
     async with RemoteSession([]) as remote, _follower(client, remote, wait_sec=0):
         await client.until(lambda c: len(c.held) >= 4)
 
-        assert client.asked == ["ada@x.y"]
+        assert client.asked == 1
         # The first asks for the version at once; each after it is held to its end.
-        assert client.waited[:4] == [(None, "ada@x.y")] + [(7, "ada@x.y")] * 3
+        assert client.waited[:4] == [None, 7, 7, 7]
         assert client.held[1:4] == [True] * 3
 
 
@@ -517,7 +505,7 @@ async def test_a_restarted_server_converges_on_its_own_version() -> None:
         await _listed(client, 2)
 
         assert list(follower.unconnected) == ["mini"]
-        assert client.waited[-1] == (4_000, "ada@x.y")
+        assert client.waited[-1] == 4_000
 
 
 @pytest.mark.asyncio
@@ -536,7 +524,7 @@ async def test_an_outage_keeps_the_links_and_asks_again_only_after_its_delay(
         await _waiting(client, 4)
 
         assert list(follower.unconnected) == ["gx10"]
-        assert client.asked == ["ada@x.y"]
+        assert client.asked == 1
         # Three asks into the outage, each after the delay: not a tight loop.
         asked_again = len(client.waited) - 2
         assert asked_again >= 3
@@ -581,7 +569,7 @@ async def test_the_servers_refusal_ends_the_links_and_they_come_back_with_access
         await _waiting(client, 2)
         assert not follower.unconnected
         # The wait after the refused one names no version at all.
-        assert client.waited[2] == (None, "ada@x.y")
+        assert client.waited[2] is None
 
         # Refused, it no longer holds a version, so its next wait answers at once.
         client.change(refusing=None)
@@ -660,9 +648,7 @@ async def test_a_listing_with_no_change_disturbs_nothing(
         assert endpoint.up
         assert not running.done()
         assert daemons.connects == {"gx10": 1}
-        assert daemons.dialed == [
-            ("https://relay.example", "assistant-key", "gx10", "ada@x.y"),
-        ]
+        assert daemons.dialed == [("https://relay.example", "process-key", "gx10")]
         # The agent reads a host's results with sagent's own limit.
         assert daemons.limits == [MAX_LINE_BYTES]
         running.cancel()

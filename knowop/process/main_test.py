@@ -3017,7 +3017,7 @@ async def test_a_local_model_runs_a_local_tool_here(
     assert [type(r.result) for r in results] == [ReadResult]
     assert "here" in results[0].text()
     assert "ReadResult" in [r.kind for r in server.stored]
-    assert server.asked == [None]
+    assert server.asked == 1
 
 
 @pytest.mark.asyncio
@@ -3054,7 +3054,7 @@ async def test_a_local_model_runs_a_tool_on_another_host_with_remote_tools_only(
         _ = await _exited(task)
 
     assert [c.tool for c in daemons.calls["lab-box"]] == ["Bash"]
-    assert [asker for _, _, _, asker in daemons.dialed] == [None]
+    assert [host for _, _, host in daemons.dialed] == ["lab-box"]
     assert "lab-box" in results[0].text()
 
 
