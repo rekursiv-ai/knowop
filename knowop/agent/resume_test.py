@@ -457,7 +457,7 @@ class TestAHostThatLacksTheSessionsSignIn:
         """Sagent resumes on the last; an earlier one it no longer uses is no refusal."""
         stored = _Stored(
             parts={
-                0: (f"{uuid4().hex}.jsonl", "sagent", [_model(_PLAN), _model(_SOL)])
+                0: (f"{uuid4().hex}.jsonl", "sagent", [_model(_PLAN), _model(_SOL)]),
             },
         )
 

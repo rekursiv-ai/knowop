@@ -265,7 +265,7 @@ class KnowOpTools:
             case "host.resume":
                 return "\n".join(
                     resumed_lines(
-                        resume_knowhost(client, named_knowhost(client, name))
+                        resume_knowhost(client, named_knowhost(client, name)),
                     ),
                 )
             case "session.budget" if name:
