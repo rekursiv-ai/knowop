@@ -125,13 +125,7 @@ class _Server:
             self.requested.notify_all()
         return self._answer(method, path, auth=auth)
 
-    def _answer(
-        self,
-        method: str,
-        path: str,
-        *,
-        auth: str,
-    ) -> httpx2.Response:
+    def _answer(self, method: str, path: str, *, auth: str) -> httpx2.Response:
         if path == "/api/me/profile":
             return httpx2.Response(
                 200,
@@ -190,9 +184,7 @@ class _Server:
         if path.endswith("/heartbeat"):
             beat = HeartbeatResponse(server_time=datetime(2030, 1, 1, tzinfo=UTC))
             return httpx2.Response(200, content=beat.model_dump_json())
-        if path == wire_terminals.HOST_TERMINAL_WAIT_PATH.format(
-            host_id=_HOST_ID,
-        ):
+        if path == wire_terminals.HOST_TERMINAL_WAIT_PATH.format(host_id=_HOST_ID):
             self.over.wait(0.02)
             return httpx2.Response(200, content=b"null")
         if path == HOST_WORK_PATH.format(host_id=_HOST_ID):
@@ -1227,9 +1219,7 @@ def _terminals_started(
         "Callable[[JoinResponse], TerminalServing]",
         seen["joined_terminals"],
     )
-    return joined_terminals(
-        JoinResponse(host_id=_HOST_ID, credential=_CREDENTIAL),
-    )
+    return joined_terminals(JoinResponse(host_id=_HOST_ID, credential=_CREDENTIAL))
 
 
 def test_the_daemon_offers_a_direct_link_when_the_library_is_installed_and_says_so(

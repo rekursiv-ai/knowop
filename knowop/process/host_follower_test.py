@@ -32,11 +32,7 @@ from sagent.tools.bash import Bash
 from sagent.tools.remote import Link, RemoteSession, RemoteTool
 from sagent.tools.types import ToolContext
 from trackinizer.client.errors import ClientError
-from trackinizer.wire.wire_terminals import (
-    HostsVersion,
-    TerminalHost,
-    TerminalHosts,
-)
+from trackinizer.wire.wire_terminals import HostsVersion, TerminalHost, TerminalHosts
 
 import pytest
 
@@ -258,14 +254,7 @@ class _Daemons:
                     )
                     writer.write(encoded(Result(id=message.id, record=record)))
 
-    async def dial(
-        self,
-        url: str,
-        *,
-        api_key: str,
-        host: str,
-        limit: int,
-    ) -> Streams:
+    async def dial(self, url: str, *, api_key: str, host: str, limit: int) -> Streams:
         """Reach ``host``'s fake over an in-process socket pair, as a dial would."""
         self.dialed.append((url, api_key, host))
         self.limits.append(limit)
@@ -408,10 +397,7 @@ async def test_an_unknown_host_does_not_dial_and_a_silent_host_times_out(
         return asyncio.timeout(0)
 
     monkeypatch.setattr(host_follower, "dial_tools", silent)
-    monkeypatch.setattr(
-        "knowop.process.host_follower.asyncio.timeout",
-        immediately,
-    )
+    monkeypatch.setattr("knowop.process.host_follower.asyncio.timeout", immediately)
     client = _Client(hosts=[_host("slow")])
     async with RemoteSession([]) as remote, _follower(client, remote) as follower:
         tool = follower.tool(RemoteTool(remote=remote))
@@ -536,11 +522,7 @@ async def test_an_outage_keeps_the_links_and_asks_again_only_after_its_delay(
             if record.name == host_follower.__name__
         ]
         assert (
-            said[:asked_again]
-            == [
-                "host list failed: server unreachable",
-            ]
-            * asked_again
+            said[:asked_again] == ["host list failed: server unreachable"] * asked_again
         )
         client.change(down=False)
         client.bump([])

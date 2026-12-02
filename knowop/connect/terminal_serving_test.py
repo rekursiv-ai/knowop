@@ -665,10 +665,7 @@ async def test_a_shells_folder_and_record_are_for_this_user_only(
     assert (folder_mode, record_mode) == (0o700, 0o600)
     assert terminal_serving._Record.model_validate_json(
         record,
-    ) == terminal_serving._Record(
-        host_id=_HOST,
-        opened=opened,
-    )
+    ) == terminal_serving._Record(host_id=_HOST, opened=opened)
 
 
 async def test_the_shell_starts_clean_with_the_trax_context_and_no_secret(
@@ -830,10 +827,7 @@ async def test_a_folder_that_is_missing_or_a_file_ends_the_terminal_and_runs_not
     assert hosts.launches == []
 
     assert refusals == [
-        (
-            f"knowop: {tmp_path / 'gone'} is not a folder on this host\r\n".encode(),
-            1,
-        ),
+        (f"knowop: {tmp_path / 'gone'} is not a folder on this host\r\n".encode(), 1),
         (f"knowop: {file} is not a folder on this host\r\n".encode(), 1),
         (f"knowop: {stranger} is not a folder on this host\r\n".encode(), 1),
     ]
@@ -868,10 +862,7 @@ async def test_a_refusal_sends_its_line_then_exit_one_to_a_socket_still_open() -
 
 
 async def test_a_refusal_to_a_socket_already_closed_is_not_an_error() -> None:
-    await _end_with_line(
-        _Socket(gone=True),
-        "knowop: x is not a folder on this host",
-    )
+    await _end_with_line(_Socket(gone=True), "knowop: x is not a folder on this host")
 
 
 class _RelayingShell(_HeldShell):

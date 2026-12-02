@@ -22,13 +22,7 @@ from trackinizer.wire.wire_host_job import (
 
 import pytest
 
-from knowop.connect.job_folder import (
-    Ended,
-    JobBinding,
-    JobFolder,
-    Launch,
-    _plain,
-)
+from knowop.connect.job_folder import Ended, JobBinding, JobFolder, Launch, _plain
 
 
 if TYPE_CHECKING:
@@ -68,10 +62,7 @@ def test_a_new_folder_keeps_the_spec_and_only_its_user_reads_it(tmp_path: Path) 
     assert (
         folder.path.stat().st_mode & 0o777,
         folder.path.parent.stat().st_mode & 0o777,
-    ) == (
-        0o700,
-        0o700,
-    )
+    ) == (0o700, 0o700)
     with pytest.raises(FileExistsError):
         _ = JobFolder.create(folder.path, _SPEC)
 
@@ -363,10 +354,7 @@ def test_results_of_more_files_than_a_manifest_holds_are_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "knowop.connect.job_folder.MAX_MANIFEST_ENTRIES",
-        2,
-    )
+    monkeypatch.setattr("knowop.connect.job_folder.MAX_MANIFEST_ENTRIES", 2)
     folder = _folder(tmp_path)
     _results(folder)
 

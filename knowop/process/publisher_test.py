@@ -348,11 +348,7 @@ _KID_SPAWNS_GRANDKID: Final = (
 async def test_each_child_goes_up_to_a_session_of_its_own_spawned_by_its_spawners(
     tmp_path: Path,
 ) -> None:
-    async with _published(
-        tmp_path,
-        *_SPAWNS_KID,
-        children=_KID_SPAWNS_GRANDKID,
-    ) as p:
+    async with _published(tmp_path, *_SPAWNS_KID, children=_KID_SPAWNS_GRANDKID) as p:
         _ = await p.agent.send("go")
         await p.publisher.caught_up()
         paths = {label: p.team[label].session.journal.path for label in p.team}
@@ -622,11 +618,7 @@ async def test_what_an_agent_tells_the_user_goes_up_as_its_message(
     async with _published(tmp_path) as p:
         p.publisher.to_user("pyq2", "in the repository")
 
-    message = AgentMessage(
-        sender="pyq2",
-        recipient="user",
-        content="in the repository",
-    )
+    message = AgentMessage(sender="pyq2", recipient="user", content="in the repository")
     assert p.events()[:-1] == [
         EventLine(kind="AgentMessage", payload=event_payload(message)),
     ]
@@ -1004,10 +996,7 @@ class _Waiting:
         arguments: Mapping[str, PlainTree],
     ) -> ToolStreamingResult[UncategorizedToolResult, object, object]:
         del context, arguments
-        return whole_output(
-            self._run(),
-            runs_until_stopped=self.runs_until_stopped,
-        )
+        return whole_output(self._run(), runs_until_stopped=self.runs_until_stopped)
 
     async def _run(self) -> ToolOutput[UncategorizedToolResult, object, object]:
         _ = await self.release.wait()
@@ -1532,6 +1521,7 @@ def test_spawns_and_job_management_are_no_jobs_and_a_wait_marks_the_job_it_waits
         _job("w1", "detached", command="make", background=True),
         _job("w2", "sleeping", "gone"),
         _job("s1", "detached", "AgentSpawn"),
+        _job("k1", "detached", "AgentSpawn", kill="kid"),
         _job("f1", "detached", "BackgroundTask", operation="foreground", id="w1"),
         _job("l1", "detached", "BackgroundTask", operation="list"),
         tools={"Bash": SimpleNamespace(summary=summary)},
@@ -1550,6 +1540,8 @@ def test_spawns_and_job_management_are_no_jobs_and_a_wait_marks_the_job_it_waits
         ("w1", "Bash make", "running", True),
         # A call detached with its group may name a tool the agent does not hold.
         ("w2", "gone", "sleeping", False),
+        # A kill starts no agent: it is a job of its spawner's.
+        ("k1", "AgentSpawn", "running", False),
     ]
     assert summarized == [{"command": "make"}]
 
@@ -1730,9 +1722,7 @@ async def test_a_turn_ends_when_the_root_idles_after_a_call_or_stops_short(
     "event",
     [
         types.ModelResponseCompleted(outcome=Cancelled()),
-        types.ModelResponseCompleted(
-            outcome=Failed(exception=RuntimeError("down")),
-        ),
+        types.ModelResponseCompleted(outcome=Failed(exception=RuntimeError("down"))),
         types.ModelHalt(),
         types.SessionClearCompleted(outcome=Succeeded(value=None)),
         ModelIdle(outcome=Succeeded(value=None)),
@@ -1803,6 +1793,7 @@ async def test_the_settings_go_when_assigned_and_again_only_when_they_change(
             print_output=p.publisher.print_output,
             screen=_Screen(),
             panes=Panes(),
+            team=p.team,
         )
         p.publisher.commands = commands
         assert p.publisher.commands is commands
@@ -1845,6 +1836,7 @@ async def test_a_setting_changed_with_nothing_said_here_goes_when_busy_next_chan
             print_output=shown.append,
             screen=screen,
             panes=Panes(),
+            team=p.team,
         )
         p.publisher.commands = Commands(
             p.agent,
@@ -1852,6 +1844,7 @@ async def test_a_setting_changed_with_nothing_said_here_goes_when_busy_next_chan
             print_output=p.publisher.print_output,
             screen=screen,
             panes=Panes(),
+            team=p.team,
         )
         _ = await elsewhere("/screen.thinking show")
         unsent = len(p.settings())
@@ -1956,9 +1949,7 @@ async def test_a_part_another_host_continued_ends_the_process_with_3(
 
 
 @pytest.mark.asyncio
-async def test_another_conflict_is_tried_again_and_ends_nothing(
-    tmp_path: Path,
-) -> None:
+async def test_another_conflict_is_tried_again_and_ends_nothing(tmp_path: Path) -> None:
     other = ClientError("busy", status_code=409, code="busy")
     store = _Store(failing=[other])
     async with _published(tmp_path, reply("hello"), store=store) as p:
@@ -2160,11 +2151,7 @@ async def test_a_background_job_title_goes_up_with_its_secret_masked(
     waiting = _Waiting()
     async with _published(
         tmp_path,
-        reply(
-            calls=[
-                call("wait", "w1", what="hunter2-hunter2", background=True),
-            ],
-        ),
+        reply(calls=[call("wait", "w1", what="hunter2-hunter2", background=True)]),
         reply("started it"),
         reply("it is built"),
         tools=[waiting],
@@ -2183,9 +2170,7 @@ async def test_a_background_job_title_goes_up_with_its_secret_masked(
 
 
 @pytest.mark.asyncio
-async def test_a_child_with_no_journal_is_stored_in_no_session(
-    tmp_path: Path,
-) -> None:
+async def test_a_child_with_no_journal_is_stored_in_no_session(tmp_path: Path) -> None:
     async with _published(tmp_path) as p:
         _ = p.team.join(p.agent)
         kid = _scripted(tmp_path)
@@ -2222,9 +2207,7 @@ async def test_a_child_s_session_waits_for_its_spawner_s_to_open(
 
 
 @pytest.mark.asyncio
-async def test_a_journal_s_close_waits_for_its_upload_to_stop(
-    tmp_path: Path,
-) -> None:
+async def test_a_journal_s_close_waits_for_its_upload_to_stop(tmp_path: Path) -> None:
     async def opened() -> publisher_module._Part:
         _ = await asyncio.Event().wait()
         raise AssertionError("never opened")

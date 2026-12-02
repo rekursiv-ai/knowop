@@ -50,13 +50,7 @@ from knowop.watch_pr.github import (
 )
 from knowop.watch_pr.news import unread_reason
 from knowop.watch_pr.rows import PullRequestRows, Stored, Watcher
-from knowop.watch_pr.serve import (
-    ServingError,
-    detach,
-    serve,
-    serve_files,
-    serving,
-)
+from knowop.watch_pr.serve import ServingError, detach, serve, serve_files, serving
 from knowop.watch_pr.watch import Watch, WatchClient
 
 

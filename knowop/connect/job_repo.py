@@ -129,25 +129,9 @@ class Repos:
     def _prepare(self, stage: Path, *, remote: str, ref: str, commit: str) -> None:
         """Fetch into disposable storage; never damage objects of running worktrees."""
         _ = self._git(None, "init", "--bare", "--quiet", str(stage))
-        _ = self._git(
-            stage,
-            "fetch",
-            "--no-tags",
-            "--quiet",
-            "--",
-            remote,
-            f"+{ref}",
-        )
+        _ = self._git(stage, "fetch", "--no-tags", "--quiet", "--", remote, f"+{ref}")
         if not self._has(stage, commit):
-            _ = self._git(
-                stage,
-                "fetch",
-                "--no-tags",
-                "--quiet",
-                "--",
-                remote,
-                commit,
-            )
+            _ = self._git(stage, "fetch", "--no-tags", "--quiet", "--", remote, commit)
         if not self._has(stage, commit):
             raise FetchError(f"{commit[:12]} is not on {ref} at {remote}")
 

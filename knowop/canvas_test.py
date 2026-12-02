@@ -19,14 +19,7 @@ def test_the_help_names_knowop_canvas_and_never_trax_canvas() -> None:
 
 
 def test_the_grammar_is_traxs_own() -> None:
-    argv = [
-        "show",
-        "trax.terminal",
-        "--param",
-        "host=ada-mac",
-        "--placement",
-        "side",
-    ]
+    argv = ["show", "trax.terminal", "--param", "host=ada-mac", "--placement", "side"]
 
     ours = Canvas.make_parser().parse_args(argv)
 

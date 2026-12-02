@@ -48,12 +48,7 @@ from trackinizer.wire.wire_host_job import (
 )
 
 from knowop.connect import job_runner
-from knowop.connect.job_folder import (
-    Ended,
-    JobBinding,
-    JobFolder,
-    Launch,
-)
+from knowop.connect.job_folder import Ended, JobBinding, JobFolder, Launch
 from knowop.connect.job_limits import Run, run, scope_argv
 from knowop.connect.job_repo import FetchError
 from knowop.connect.trax_context import inherited_trax_context
@@ -65,11 +60,7 @@ if TYPE_CHECKING:
 
     import uuid
 
-    from trackinizer.wire.wire_host_job import (
-        Chunk,
-        ResultManifest,
-        WorkOffer,
-    )
+    from trackinizer.wire.wire_host_job import Chunk, ResultManifest, WorkOffer
 
 
 __all__ = ["JobClient", "JobServing", "Launcher", "SystemdLauncher", "Worktrees"]
@@ -475,11 +466,7 @@ class JobServing:
         """Hold for the next piece of work."""
         host_id, instance = self._where()
         with closing(self._client_for(self._credential)) as client:
-            return client.wait_host_work(
-                host_id,
-                instance=instance,
-                wait_sec=wait_sec,
-            )
+            return client.wait_host_work(host_id, instance=instance, wait_sec=wait_sec)
 
     def _where(self) -> tuple[uuid.UUID, uuid.UUID]:
         """Return this host's id and this daemon's instance."""
@@ -882,10 +869,7 @@ class JobServing:
                 self._jobs[spec.id] = job
                 self._recover(job)
                 continue
-            if not self._send(
-                spec.id,
-                JobRecovery(state="queued"),
-            ):
+            if not self._send(spec.id, JobRecovery(state="queued")):
                 continue
             folder.note(f"adopted by a new daemon on {self._name}")
             self._jobs[spec.id] = _Job(

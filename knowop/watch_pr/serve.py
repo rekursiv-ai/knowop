@@ -191,9 +191,7 @@ def detach(
     deadline = clock() + _START_SEC
     while (pid := serving(files)) is None:
         if started.poll() is not None or clock() > deadline:
-            raise ServingError(
-                f"knowop watch-pr serve did not start; see {files.log}",
-            )
+            raise ServingError(f"knowop watch-pr serve did not start; see {files.log}")
         sleep(0.1)
     return pid
 

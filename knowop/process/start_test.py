@@ -125,11 +125,7 @@ def test_attachment_closes_the_stream_and_joins_the_reader() -> None:
     client = _BlockingLines()
     try:
         assert (
-            start.started_process(
-                client,
-                session_id=_SESSION,
-                spec=ProcessSpec(),
-            ).state
+            start.started_process(client, session_id=_SESSION, spec=ProcessSpec()).state
             == "attached"
         )
         assert client.stream_closed.is_set()

@@ -197,9 +197,7 @@ def test_a_failed_keygen_leaves_no_directory() -> None:
     assert not made[0].exists()
 
 
-def test_a_gate_writes_the_certificate_and_one_known_hosts_line(
-    tmp_path: Path,
-) -> None:
+def test_a_gate_writes_the_certificate_and_one_known_hosts_line(tmp_path: Path) -> None:
     gate = _gate(_FakeRunner(), tmp_path)
 
     assert (tmp_path / "keys" / "key-cert.pub").read_text() == f"{_CERT}\n"
@@ -333,9 +331,7 @@ def test_upload_streams_the_bundle_to_ssh_stdin_and_parses_the_reply(
     assert (done.commit, done.files) == (_COMMIT, 3)
 
 
-def test_a_malformed_upload_reply_is_refused_without_quoting_it(
-    tmp_path: Path,
-) -> None:
+def test_a_malformed_upload_reply_is_refused_without_quoting_it(tmp_path: Path) -> None:
     bundle = tmp_path / "x.bundle"
     bundle.write_bytes(b"x")
     runner = _FakeRunner(reply=b'{"commit": "SECRET-LOOKING"}\n')
@@ -418,10 +414,7 @@ def test_an_empty_reply_is_malformed_not_a_crash(tmp_path: Path, reply: bytes) -
 def test_bytes_that_are_not_text_are_replaced_not_fatal(tmp_path: Path) -> None:
     bases = _FakeRunner(reply=b"\xff\xfe\n" + _COMMIT.encode() + b"\n")
     manifest = _FakeRunner(
-        reply=b"\xff\n"
-        + json.dumps(
-            {"path": "a", "size": 1, "sha256": None},
-        ).encode(),
+        reply=b"\xff\n" + json.dumps({"path": "a", "size": 1, "sha256": None}).encode(),
     )
     status = _FakeRunner(reply=b"\xff\n")
 
@@ -496,10 +489,7 @@ def test_output_nobody_wants_never_blocks_the_child() -> None:
 
 
 def test_a_child_that_exits_before_reading_its_stdin_is_not_an_error() -> None:
-    code = SubprocessRunner().run(
-        ["sh", "-c", "exit 4"],
-        stdin=b"y" * (1 << 20),
-    )
+    code = SubprocessRunner().run(["sh", "-c", "exit 4"], stdin=b"y" * (1 << 20))
 
     assert code == 4
 

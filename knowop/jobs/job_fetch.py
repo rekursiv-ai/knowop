@@ -30,12 +30,7 @@ if TYPE_CHECKING:
     from trackinizer.wire.wire_job import ManifestEntry
 
 
-__all__ = [
-    "Fetched",
-    "IntegrityError",
-    "Source",
-    "fetch",
-]
+__all__ = ["Fetched", "IntegrityError", "Source", "fetch"]
 
 
 class Source(Protocol):
@@ -90,9 +85,7 @@ def fetch(
     results.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(results).free
     if need > free:
-        raise ClientError(
-            f"downloading needs {need} bytes of disk but {free} is free",
-        )
+        raise ClientError(f"downloading needs {need} bytes of disk but {free} is free")
     skipped = len(manifest) - len(wanted)
     if not wanted:
         return Fetched(downloaded=0, skipped=skipped, bytes=0)

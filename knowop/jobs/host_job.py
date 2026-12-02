@@ -50,14 +50,7 @@ else:
     pydantic = lazy_import("pydantic")
 
 
-__all__ = [
-    "HostJobClient",
-    "Pushed",
-    "pushed",
-    "run_logs",
-    "run_results",
-    "run_submit",
-]
+__all__ = ["HostJobClient", "Pushed", "pushed", "run_logs", "run_results", "run_submit"]
 
 
 class HostJobClient(Protocol):
@@ -235,13 +228,7 @@ def run_submit(
     return view.id
 
 
-def run_logs(
-    client: HostJobClient,
-    job: int,
-    *,
-    follow: bool,
-    sink: IO[bytes],
-) -> None:
+def run_logs(client: HostJobClient, job: int, *, follow: bool, sink: IO[bytes]) -> None:
     """Copy a host job's log to ``sink``; with ``follow``, until the job ends.
 
     Args:
@@ -270,12 +257,7 @@ def run_logs(
             return
 
 
-def run_results(
-    client: HostJobClient,
-    view: HostJobView,
-    *,
-    results: Path,
-) -> None:
+def run_results(client: HostJobClient, view: HostJobView, *, results: Path) -> None:
     """Download a host job's results into ``results/out``, checking every file.
 
     Args:
@@ -339,12 +321,7 @@ def _chunk(reply: Chunk | ResultManifest | ReadRefused) -> Chunk:
 class _Relay:
     """The results' source for ``job_fetch``: a tar stream of files read by relay."""
 
-    def __init__(
-        self,
-        client: HostJobClient,
-        job: int,
-        sizes: dict[str, int],
-    ) -> None:
+    def __init__(self, client: HostJobClient, job: int, sizes: dict[str, int]) -> None:
         self._client = client
         self._job = job
         self._sizes = sizes
@@ -367,13 +344,7 @@ class _Relay:
 class _RemoteFile(io.RawIOBase):
     """One result file, fetched from the host 1 MiB at a time as it is consumed."""
 
-    def __init__(
-        self,
-        client: HostJobClient,
-        job: int,
-        path: str,
-        size: int,
-    ) -> None:
+    def __init__(self, client: HostJobClient, job: int, path: str, size: int) -> None:
         super().__init__()
         self._client = client
         self._job = job

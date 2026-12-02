@@ -480,11 +480,7 @@ class CanvasTools:
     async def _chat(self, canvas: uuid.UUID, *, hidden: bool) -> str:
         """Hide or show the person's Chat on ``canvas``."""
         try:
-            _ = await asyncio.to_thread(
-                self._client.chat_window,
-                canvas,
-                hidden=hidden,
-            )
+            _ = await asyncio.to_thread(self._client.chat_window, canvas, hidden=hidden)
         except ClientError as error:
             return f"Chat is as it was: {server_answer(error)}"
         return "Chat is hidden." if hidden else "Chat is shown."

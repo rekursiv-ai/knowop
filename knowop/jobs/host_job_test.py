@@ -23,20 +23,8 @@ from trackinizer.wire.wire_host_job import (
 import pytest
 
 from knowop.jobs import host_job
-from knowop.jobs.conftest import (
-    _REMOTE,
-    _Clock,
-    _done,
-    _Host,
-    _submit,
-    _view,
-)
-from knowop.jobs.host_job import (
-    Pushed,
-    pushed,
-    run_logs,
-    run_results,
-)
+from knowop.jobs.conftest import _REMOTE, _Clock, _done, _Host, _submit, _view
+from knowop.jobs.host_job import Pushed, pushed, run_logs, run_results
 from knowop.jobs.job_fetch import IntegrityError
 
 
@@ -450,9 +438,7 @@ def test_a_large_result_is_read_in_chunks_of_a_mebibyte(
     assert [offset for name, offset in host.reads if name == "big.bin"] == [0, 2**20]
 
 
-def test_a_remote_result_reads_as_a_stream_that_ends_at_its_size(
-    host: _Host,
-) -> None:
+def test_a_remote_result_reads_as_a_stream_that_ends_at_its_size(host: _Host) -> None:
     _ = (host.folder.out / "a.bin").write_bytes(b"abc")
     remote = host_job._RemoteFile(host, 9, "a.bin", 3)
 

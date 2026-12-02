@@ -215,12 +215,7 @@ def scope_argv(
         *(
             []
             if runtime_sec is None
-            else [
-                "-p",
-                f"RuntimeMaxSec={runtime_sec:g}",
-                "-p",
-                "KillSignal=SIGKILL",
-            ]
+            else ["-p", f"RuntimeMaxSec={runtime_sec:g}", "-p", "KillSignal=SIGKILL"]
         ),
         "--",
         *argv,

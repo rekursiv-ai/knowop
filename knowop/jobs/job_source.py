@@ -67,14 +67,7 @@ _REPOSITORY_VARIABLES: Final = frozenset(
 
 # The base names of files that hold a credential, matched without regard to case. An
 # untracked one is not sent unless the caller says so.
-_SECRET_NAMES: Final = (
-    ".env*",
-    "*.pem",
-    "id_*",
-    "*credentials*",
-    ".netrc",
-    "*.key",
-)
+_SECRET_NAMES: Final = (".env*", "*.pem", "id_*", "*credentials*", ".netrc", "*.key")
 _SECRETS_SHOWN: Final = 10
 
 # A snapshot commit needs an identity, and a fresh dev box may have none set.

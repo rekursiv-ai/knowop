@@ -18,9 +18,7 @@ from trackinizer.wire.wire_job import (
 import httpx2
 import pytest
 
-from knowop.jobs import (
-    job as job_commands,
-)
+from knowop.jobs import job as job_commands
 from knowop.jobs.conftest import (
     _COMMIT,
     _PUBLIC,
@@ -50,10 +48,7 @@ def test_a_box_credential_sends_only_the_job_control_body() -> None:
     def answer(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["Authorization"] == f"Bearer {bearer}"
         request_sizes.append(len(request.content))
-        return httpx2.Response(
-            201,
-            json=_job().model_dump(mode="json"),
-        )
+        return httpx2.Response(201, json=_job().model_dump(mode="json"))
 
     client = Client("https://jobs.test", api_key=bearer)
     client._http.close()

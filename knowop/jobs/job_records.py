@@ -190,10 +190,7 @@ def _list_jobs(client: Client) -> None:
         for each in _listed(lambda: client.job_list().jobs, not_here=NOT_HERE)
     } | {
         each.id: (each.state, each.host, each.argv)
-        for each in _listed(
-            lambda: client.host_job_list().jobs,
-            not_here=_NO_HOST_JOB,
-        )
+        for each in _listed(lambda: client.host_job_list().jobs, not_here=_NO_HOST_JOB)
     }
     if not by_id:
         echo("(no jobs)")

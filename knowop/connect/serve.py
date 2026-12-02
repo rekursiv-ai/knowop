@@ -78,9 +78,7 @@ else:
     job_repo = lazy_import("knowop.connect.job_repo")
     daemon = lazy_import("knowop.connect.daemon")
     session_serving = lazy_import("knowop.connect.session_serving")
-    terminal_direct_aiortc = lazy_import(
-        "knowop.connect.terminal_direct_aiortc",
-    )
+    terminal_direct_aiortc = lazy_import("knowop.connect.terminal_direct_aiortc")
     terminal_serving = lazy_import("knowop.connect.terminal_serving")
     tool_serving = lazy_import("knowop.connect.tool_serving")
     login = lazy_import("trackinizer.trax.login")

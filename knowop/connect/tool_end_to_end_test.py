@@ -939,10 +939,7 @@ async def test_a_sweep_ends_a_connection_whose_rule_no_longer_holds_and_says_so(
     _ = _local(monkeypatch, Bash=gate)
     async with _serving() as relay:
         host = relay.host()
-        async with (
-            _hosting(relay, host),
-            _agent(_link(relay)) as session,
-        ):
+        async with _hosting(relay, host), _agent(_link(relay)) as session:
             endpoint = await _up(session)
             call = _running(endpoint, "Bash")
             await _until(gate.started.is_set)
@@ -1318,11 +1315,7 @@ async def test_each_real_tool_answers_through_the_relay(
             ("Read", {"file_path": str(note)}),
             (
                 "Edit",
-                {
-                    "file_path": str(note),
-                    "old_string": "first",
-                    "new_string": "second",
-                },
+                {"file_path": str(note), "old_string": "first", "new_string": "second"},
             ),
             ("Grep", {"pattern": "second", "path": str(tmp_path)}),
             ("Glob", {"pattern": "*.txt", "path": str(tmp_path)}),

@@ -205,13 +205,7 @@ class _Client:
             raise self.refusing
         return {"id": str(workspace_id), "title": title}
 
-    def _answer(
-        self,
-        name: str,
-        sent: object,
-        *,
-        canvas: uuid.UUID = _CANVAS,
-    ) -> None:
+    def _answer(self, name: str, sent: object, *, canvas: uuid.UUID = _CANVAS) -> None:
         assert canvas == _CANVAS
         self.calls.append((name, sent))
         if self.refusing is not None:
@@ -300,9 +294,7 @@ def _mark(
     record: str = "",
     caller: _Caller = _AGENT,
 ) -> str | Picture:
-    return asyncio.run(
-        tools.act(action="mark", box=box, record=record, context=caller),
-    )
+    return asyncio.run(tools.act(action="mark", box=box, record=record, context=caller))
 
 
 def test_the_description_says_each_action_in_a_line() -> None:
@@ -455,10 +447,7 @@ def test_a_visual_of_no_record_is_shown_as_it_is() -> None:
     assert said == unset == "Showing trax.campaigns on the canvas."
     assert (
         client.calls
-        == [
-            ("apply", {"kind": "show", "visual_type": "trax.campaigns"}),
-        ]
-        * 2
+        == [("apply", {"kind": "show", "visual_type": "trax.campaigns"})] * 2
     )
 
 
@@ -487,11 +476,7 @@ def test_an_action_given_nothing_it_needs_says_what_and_sends_nothing(
     ("visual", "record", "said"),
     [
         ("", "Issue#12", "Not shown: name a visual, such as trax.record."),
-        (
-            "trax.record",
-            "Issue#12, Belief#34",
-            "Not shown: a visual shows one record.",
-        ),
+        ("trax.record", "Issue#12, Belief#34", "Not shown: a visual shows one record."),
         ("trax.record", "Issue 12", "Not shown: cannot parse reference 'Issue 12'."),
         (
             "trax.record",

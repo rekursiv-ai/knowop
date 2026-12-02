@@ -13,20 +13,8 @@ from knowop.watch_pr.github import GhOutput
 from knowop.watch_pr.github_test import URL, check, printed, view
 from knowop.watch_pr.news import UNANSWERED_SEC, unreadable
 from knowop.watch_pr.rows import DISMISSED, LABEL
-from knowop.watch_pr.rows_test import (
-    FIXER,
-    OTHER,
-    Peer,
-    Server,
-    process,
-    stored_row,
-)
-from knowop.watch_pr.watch import (
-    AWAY_SEC,
-    CLOSED_PASSES,
-    HEARTBEAT_SEC,
-    Watch,
-)
+from knowop.watch_pr.rows_test import FIXER, OTHER, Peer, Server, process, stored_row
+from knowop.watch_pr.watch import AWAY_SEC, CLOSED_PASSES, HEARTBEAT_SEC, Watch
 
 
 if TYPE_CHECKING:

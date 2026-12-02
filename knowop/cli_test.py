@@ -2886,11 +2886,7 @@ def test_connect_at_a_terminal_returns_once_its_service_serves_the_host(
         assert _knowop("connect", "--sandbox") == 0
 
         printed = _screen_lines(screen.fileno(), count=3)
-    assert printed == [
-        _CONNECTED,
-        "log:  knowop logs -f",
-        "stop: knowop disconnect",
-    ]
+    assert printed == [_CONNECTED, "log:  knowop logs -f", "stop: knowop disconnect"]
     # Joined here, so a refusal would have shown here; the service serves from then on.
     assert [(s.join_only, s.token, s.sandbox) for s in host.connects] == [
         (True, _ENROLL_TOKEN, True),
@@ -2911,10 +2907,7 @@ def test_connect_at_a_terminal_returns_once_its_service_serves_the_host(
         (("--no-exec",), ("--no-exec",)),
         (("--sandbox", "--no-exec"), ("--sandbox", "--no-exec")),
         (("--jobs",), ("--jobs", "--job-results-max", "256M")),
-        (
-            ("--jobs", "--job-results-max", "1G"),
-            ("--jobs", "--job-results-max", "1G"),
-        ),
+        (("--jobs", "--job-results-max", "1G"), ("--jobs", "--job-results-max", "1G")),
         (("--job-results-max", "1G"), ()),
     ],
     ids=["none", "no-exec", "sandbox no-exec", "jobs", "jobs max", "max alone"],
@@ -3512,9 +3505,7 @@ def test_a_profile_named_before_the_verb_is_the_login_that_verb_uses(
         "server:  https://staging.example",
     ]
     assert runners.process.calls == [(["--headless"], "https://staging.example")]
-    assert runners.job.calls == [
-        ["--profile", "staging", "logs", "--profile", "other"],
-    ]
+    assert runners.job.calls == [["--profile", "staging", "logs", "--profile", "other"]]
     assert server.netlocs() == {"acme.knowop.ai", "staging.example"}
     # Without the flag, knowop uses the login it remembered, as before.
     assert _saved_logins() == ["acme.knowop.ai"]
@@ -3522,14 +3513,7 @@ def test_a_profile_named_before_the_verb_is_the_login_that_verb_uses(
 
 @pytest.mark.parametrize(
     "argv",
-    [
-        [],
-        ["disconnect", "gpu1"],
-        ["logout"],
-        ["run"],
-        ["host"],
-        ["canvas", _CANVAS],
-    ],
+    [[], ["disconnect", "gpu1"], ["logout"], ["run"], ["host"], ["canvas", _CANVAS]],
     ids=["next step", "disconnect", "logout", "run", "host", "canvas"],
 )
 @pytest.mark.usefixtures("runners")
@@ -3938,9 +3922,7 @@ def test_status_json_holds_each_login_and_the_services(
                 ],
             },
         ],
-        "services": [
-            {"name": "ada-mac", "server": _ACME, "flags": ["--sandbox"]},
-        ],
+        "services": [{"name": "ada-mac", "server": _ACME, "flags": ["--sandbox"]}],
         "menubar": None,
     }
 

@@ -202,11 +202,7 @@ def news(
         *([News(kind="merged")] if merged else []),
         *([News(kind="ready")] if ready else []),
     ]
-    named = [
-        *due,
-        *((CONFLICT,) if conflict else ()),
-        *((READY,) if ready else ()),
-    ]
+    named = [*due, *((CONFLICT,) if conflict else ()), *((READY,) if ready else ())]
     return [each for each in told if each.startswith(head)] + [
         f"{head}{name}" for name in named
     ], found

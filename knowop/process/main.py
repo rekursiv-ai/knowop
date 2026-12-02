@@ -108,20 +108,12 @@ from trackinizer.wire.wire_terminals import (
 )
 from treekle import ReadError, from_plain
 
-from knowop.agent.errors import (
-    LossyConversionError,
-    NotResumableError,
-)
+from knowop.agent.errors import LossyConversionError, NotResumableError
 from knowop.agent.placement import place_run, placement_env
 from knowop.agent.resume import session_journal
 from knowop.hosts import host_name
 from knowop.process.codec import input_message, told_canvas
-from knowop.process.command import (
-    is_action,
-    parse_run,
-    run_parser,
-    sagent_command,
-)
+from knowop.process.command import is_action, parse_run, run_parser, sagent_command
 from knowop.process.host_follower import HostFollower, HostLister
 from knowop.process.publisher import Publisher
 from knowop.process.remote_commands import REMOTE_AGENT
@@ -1007,12 +999,7 @@ async def _live(
     # Chat is the user an agent's send to ``user`` reaches. At a terminal the screen
     # takes it over as it builds (``Views``), and prints it there.
     o.team.to_user = publisher.to_user
-    recall_here(
-        o.team,
-        url=client.base_url,
-        key=client.api_key,
-        session_id=session_id,
-    )
+    recall_here(o.team, url=client.base_url, key=client.api_key, session_id=session_id)
     commands = asyncio.Future[Commands]()
     build = _telling(
         partial(Commands, allowed=allowed),
@@ -1103,14 +1090,7 @@ async def _live(
             await commands.result().aclose()
 
 
-def _switched_notice(
-    was: str,
-    *,
-    to: str,
-    model: str,
-    host: str,
-    remote: bool,
-) -> str:
+def _switched_notice(was: str, *, to: str, model: str, host: str, remote: bool) -> str:
     """Return the Chat notice when a restored session moves off ``was``."""
     if remote:
         return (

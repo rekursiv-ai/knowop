@@ -26,12 +26,7 @@ from trackinizer.wire.wire_session_relay import REMOTE_AGENTS_FACT, SESSIONS_FAC
 import pytest
 
 from knowop.connect import daemon
-from knowop.connect.daemon import (
-    connect,
-    host_facts,
-    is_sandbox,
-    set_sandbox,
-)
+from knowop.connect.daemon import connect, host_facts, is_sandbox, set_sandbox
 from knowop.connect.wake import Wake
 
 

@@ -15,11 +15,7 @@ from trackinizer.wire.wire_job import ManifestEntry
 
 import pytest
 
-from knowop.jobs.job_fetch import (
-    Fetched,
-    IntegrityError,
-    fetch,
-)
+from knowop.jobs.job_fetch import Fetched, IntegrityError, fetch
 from knowop.jobs.job_ssh import GateError
 
 

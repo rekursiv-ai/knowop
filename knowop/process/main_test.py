@@ -13,14 +13,7 @@ from datetime import timedelta
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
-from typing import (
-    TYPE_CHECKING,
-    Final,
-    NoReturn,
-    Self,
-    cast,
-    override,
-)
+from typing import TYPE_CHECKING, Final, NoReturn, Self, cast, override
 from uuid import UUID, uuid4
 
 import asyncio
@@ -137,11 +130,7 @@ from knowop.process import (
     publisher,
     start,
 )
-from knowop.process.codec import (
-    event_payload,
-    input_message,
-    told_canvas,
-)
+from knowop.process.codec import event_payload, input_message, told_canvas
 from knowop.process.command import sagent_command
 from knowop.process.host_follower import HostFollower
 from knowop.process.host_follower_test import _Client, _daemons, _host
@@ -163,11 +152,7 @@ from knowop.tools.canvas import (
     CanvasTools,
     with_settings,
 )
-from knowop.tools.knowop import (
-    KNOWOP_DESCRIPTION,
-    KNOWOP_TOOL,
-    KnowOpTools,
-)
+from knowop.tools.knowop import KNOWOP_DESCRIPTION, KNOWOP_TOOL, KnowOpTools
 from knowop.tools.records import Records
 
 
@@ -1379,10 +1364,7 @@ async def test_another_session_s_agent_is_asked_and_answered_through_the_server(
     remote: bool,
 ) -> None:
     """Its message is owed a reply, and the reply goes back as one, daemon or none."""
-    async with (
-        _relayed() as relay,
-        _serving(relay, remote=remote) as (task, server),
-    ):
+    async with _relayed() as relay, _serving(relay, remote=remote) as (task, server):
         _ = await relay.seen(_is("settings"))
         assert opened.team is not None
         assert opened.agent is not None
@@ -1597,9 +1579,7 @@ async def test_a_remote_agent_resumes_on_what_its_providers_offer_and_says_so(
         [
             event_payload(
                 AgentMessage(
-                    sender="KnowOp",
-                    recipient="user",
-                    content=expected_notice,
+                    sender="KnowOp", recipient="user", content=expected_notice
                 ),
             ),
         ]
@@ -1652,11 +1632,7 @@ async def test_what_an_agent_sends_the_user_goes_to_chat(opened: _Opened) -> Non
         _ = await _exited(task)
 
     assert message_event["payload"] == event_payload(
-        AgentMessage(
-            sender="Agent",
-            recipient="user",
-            content="in the repository",
-        ),
+        AgentMessage(sender="Agent", recipient="user", content="in the repository"),
     )
 
 
@@ -2626,11 +2602,7 @@ async def test_a_run_sets_recall_to_its_own_server_key_and_session(
         _ = await _exited(task)
 
     assert opened.agent is not None
-    assert _searches(opened.agent) == (
-        server.base_url,
-        server.api_key,
-        str(_SESSION),
-    )
+    assert _searches(opened.agent) == (server.base_url, server.api_key, str(_SESSION))
 
 
 @pytest.mark.asyncio
@@ -2840,6 +2812,7 @@ async def test_at_a_terminal_chat_and_the_screen_run_slash_lines_on_the_same_com
         *,
         catalog: ModelCatalog,
         commands: Callable[..., Commands],
+        team: Team,
         **kwargs: object,
     ) -> None:
         del kwargs
@@ -2851,6 +2824,7 @@ async def test_at_a_terminal_chat_and_the_screen_run_slash_lines_on_the_same_com
                 print_output=printed.append,
                 screen=drawn,
                 panes=Panes(),
+                team=team,
             )
             for each in (agent, child)
         )
@@ -3314,11 +3288,7 @@ def test_a_continued_session_keeps_the_name_its_own_tab_has(
     ]
 
     assert (
-        main(
-            ["--session", str(other), "--name", "paper review"],
-            profile=_PROFILE,
-        )
-        == 0
+        main(["--session", str(other), "--name", "paper review"], profile=_PROFILE) == 0
     )
 
     assert served.calls[0]["session_id"] == other
@@ -3659,15 +3629,7 @@ def test_a_daemons_start_serves_the_session_it_hands_with_its_key(
     monkeypatch.setattr("sys.stdin", io.StringIO(handed.model_dump_json() + "\n"))
 
     code = main(
-        [
-            "--serve",
-            "https://box.example",
-            "--time",
-            "120",
-            "--",
-            "--model",
-            "opus",
-        ],
+        ["--serve", "https://box.example", "--time", "120", "--", "--model", "opus"],
         profile=None,
     )
 
@@ -3785,10 +3747,7 @@ def test_on_starts_it_through_a_daemon_and_waits_for_it_to_attach(
     assert (server.starts[0].cli_session_id or "").startswith("chat:")
     assert server.started == [
         ProcessSpec(
-            host="vm",
-            login_host="desk",
-            cwd="~/src",
-            args=("--model", "opus"),
+            host="vm", login_host="desk", cwd="~/src", args=("--model", "opus")
         ),
     ]
     printed = capsys.readouterr()
@@ -4068,11 +4027,7 @@ def test_each_call_a_process_makes_is_a_route_its_key_reaches() -> None:
                 _ = call(client)
 
     members = {name for name in dir(ServeClient) if not name.startswith("_")}
-    routes = [
-        *sent,
-        (WEBSOCKET, SESSION_PROCESS_WS_PATH),
-        (WEBSOCKET, TOOLS_WS_PATH),
-    ]
+    routes = [*sent, (WEBSOCKET, SESSION_PROCESS_WS_PATH), (WEBSOCKET, TOOLS_WS_PATH)]
     assert members == {*calls, "base_url", "api_key"}
     assert len(sent) == len(calls) + len(additional)
     assert [

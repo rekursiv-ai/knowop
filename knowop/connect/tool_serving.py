@@ -64,13 +64,7 @@ else:
     wire_tools = lazy_import("trackinizer.wire.wire_tools")
 
 
-__all__ = [
-    "ToolServing",
-    "can_serve",
-    "scrubbed_host",
-    "scrubbed_names",
-    "tool_dirs",
-]
+__all__ = ["ToolServing", "can_serve", "scrubbed_host", "scrubbed_names", "tool_dirs"]
 
 _logger = logging.getLogger(__name__)
 
@@ -159,10 +153,7 @@ def scrubbed_names(names: Iterable[str] = os.environ) -> list[str]:
 
     """
     return sorted(
-        {
-            *(name for name in names if name.startswith(_SCRUBBED_PREFIXES)),
-            _BEARER_ENV,
-        },
+        {*(name for name in names if name.startswith(_SCRUBBED_PREFIXES)), _BEARER_ENV},
     )
 
 
@@ -801,11 +792,7 @@ async def _adopted_stream(
         await finish(_bridge_ended(socket, end_sec=end_sec))
 
 
-async def _bridge_ended(
-    socket: wire_tools.MuxStream,
-    *,
-    end_sec: float,
-) -> None:
+async def _bridge_ended(socket: wire_tools.MuxStream, *, end_sec: float) -> None:
     """Wait for a closed tool connection's bridge; a server not reading loses its websocket."""
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(socket.wait_closed(), end_sec)

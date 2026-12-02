@@ -56,13 +56,7 @@ from knowop.watch_pr.news import (
     unread_reason,
     unreadable,
 )
-from knowop.watch_pr.rows import (
-    Profile,
-    PullRequestRows,
-    RowsClient,
-    Stored,
-    Watcher,
-)
+from knowop.watch_pr.rows import Profile, PullRequestRows, RowsClient, Stored, Watcher
 
 
 if TYPE_CHECKING:

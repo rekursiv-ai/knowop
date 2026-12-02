@@ -44,10 +44,7 @@ from sagent.host.wire import (
     encoded,
     received,
 )
-from sagent.journal.types import (
-    ReadResult,
-    UncategorizedToolResult,
-)
+from sagent.journal.types import ReadResult, UncategorizedToolResult
 from sagent.tools.display import ToolDisplay
 from sagent.tools.read import Read
 from sagent.tools.types import ToolOutput, whole_output
@@ -91,12 +88,7 @@ _THIS: Final[Path] = Path(__file__).resolve()
 _CWD: Final = _THIS.parent
 
 if TYPE_CHECKING:
-    from collections.abc import (
-        AsyncGenerator,
-        Coroutine,
-        Generator,
-        Sequence,
-    )
+    from collections.abc import AsyncGenerator, Coroutine, Generator, Sequence
 
     from sagent.host.server import Host, Server
     from sagent.host.wire import Message
