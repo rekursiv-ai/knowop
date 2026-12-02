@@ -379,10 +379,7 @@ def _with_note(record: TraxRecord, note: PlainTree) -> TraxRecord:
             return replace(record, extra=_noted(record.extra, note))
 
 
-def _noted(
-    fields: Mapping[str, PlainTree],
-    note: PlainTree,
-) -> Mapping[str, PlainTree]:
+def _noted(fields: Mapping[str, PlainTree], note: PlainTree) -> Mapping[str, PlainTree]:
     """Return ``fields`` with :data:`NOTE` set to ``note``, or removed for ``None``."""
     kept = {key: value for key, value in fields.items() if key != NOTE}
     return immutable(kept if note is None else kept | {NOTE: note})

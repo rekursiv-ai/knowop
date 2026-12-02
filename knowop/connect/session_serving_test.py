@@ -1484,10 +1484,7 @@ def test_a_new_daemon_reports_a_process_that_ended_while_it_was_away_by_its_kind
     assert (logged in echoes.said()) is not reports_output
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["another host", "free yet running", "unreadable"],
-)
+@pytest.mark.parametrize("case", ["another host", "free yet running", "unreadable"])
 def test_a_record_a_new_daemon_cannot_take_up_is_left_as_found(
     caplog: pytest.LogCaptureFixture,
     case: str,

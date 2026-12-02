@@ -156,15 +156,8 @@ def test_bare_host_lists_name_role_labels_and_how(
     assert client.calls == [("list",)]
 
 
-def test_list_cuts_how_to_one_short_line(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    client = _StubClient(
-        [
-            _host("a", how="first\nsecond"),
-            _host("b", how="x" * 200),
-        ],
-    )
+def test_list_cuts_how_to_one_short_line(capsys: pytest.CaptureFixture[str]) -> None:
+    client = _StubClient([_host("a", how="first\nsecond"), _host("b", how="x" * 200)])
     _run([], client=client)
     first, second = capsys.readouterr().out.splitlines()
     assert first == "a  -  -  first\\nsecond"
@@ -246,10 +239,7 @@ def test_an_empty_literal_clears_a_field() -> None:
     client = _StubClient()
     _run(["gpu-box", "role", "to", ""], client=client)
     _run(["gpu-box", "how", "to", ""], client=client)
-    assert client.calls == [
-        ("put", "gpu-box", "", None),
-        ("put", "gpu-box", None, ""),
-    ]
+    assert client.calls == [("put", "gpu-box", "", None), ("put", "gpu-box", None, "")]
 
 
 def test_how_from_stdin_loses_exactly_one_trailing_newline(
@@ -328,9 +318,7 @@ def test_label_add_and_del_send_one_label_each(
     ]
 
 
-def test_delete_unregisters_the_host(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_delete_unregisters_the_host(capsys: pytest.CaptureFixture[str]) -> None:
     client = _StubClient()
     _run(["gpu-box", "DEL"], client=client)
     assert client.calls == [("delete", "gpu-box")]
@@ -403,10 +391,7 @@ def test_a_malformed_command_is_refused_before_any_request(argv: list[str]) -> N
         (["gpu-box", "del"], "admin"),
     ],
 )
-def test_forbidden_names_the_role_the_action_needs(
-    argv: list[str],
-    role: str,
-) -> None:
+def test_forbidden_names_the_role_the_action_needs(argv: list[str], role: str) -> None:
     client = _StubClient(error=ClientError("GET ... -> 403", status_code=403))
     assert str(_refusal(argv, client=client)) == f"needs the {role} role"
 

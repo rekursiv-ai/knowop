@@ -57,6 +57,7 @@ from sagent.journal.types import (
     Failed,
     ModelIdle,
     Succeeded,
+    starts_agent,
 )
 from sagent.runtime import types
 from sagent.tools.background_task import without_controls
@@ -83,11 +84,7 @@ from trackinizer.wire.wire_session_relay import (
 )
 from trackinizer.wire.wire_sessions import SessionStart
 
-from knowop.agent.truncate import (
-    bounded,
-    bounded_payload,
-    encoded_size,
-)
+from knowop.agent.truncate import bounded, bounded_payload, encoded_size
 from knowop.process.codec import event_payload
 
 
@@ -583,8 +580,8 @@ def _depth_first(
 
 
 # As sagent's tree screen lists them: a call the model waits on shows in its turn, a
-# spawn's child is a member of its own, and a call that manages jobs is no job, one
-# that waits for a job marking it awaited.
+# spawn's child is a member of its own (a kill is a job as any other), and a call
+# that manages jobs is no job, one that waits for a job marking it awaited.
 def _jobs(
     agent: Agent,
     *,
@@ -614,7 +611,8 @@ def _jobs(
         )
         for job in held
         if job.status != "running"
-        and job.call.name not in {"AgentSpawn", "BackgroundTask"}
+        and not starts_agent(job.call)
+        and job.call.name != "BackgroundTask"
     ]
 
 

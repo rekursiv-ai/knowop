@@ -70,11 +70,7 @@ def test_the_menu_shows_each_login_its_hosts_and_a_line_opening_it() -> None:
 
 @pytest.mark.parametrize(
     ("lab", "lab_service", "connected"),
-    [
-        ("offline", True, False),
-        ("never", True, False),
-        ("offline", False, True),
-    ],
+    [("offline", True, False), ("never", True, False), ("offline", False, True)],
     ids=["a service's host offline", "never online", "that service turned off"],
 )
 def test_this_computer_reads_connected_while_every_service_on_serves_online(

@@ -144,9 +144,7 @@ def view(report: Report | None) -> tuple[bool, list[Line]]:
             here = (
                 " (this computer)" if (login["server"], host["name"]) in served else ""
             )
-            lines.append(
-                Line(title=f"{host['name']}: {host['status']}{runs}{here}"),
-            )
+            lines.append(Line(title=f"{host['name']}: {host['status']}{runs}{here}"))
         lines.append(Line(title=f"Open {login['server']}", url=login["server"]))
     return connected, lines
 

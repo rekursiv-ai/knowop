@@ -13,13 +13,7 @@ from trackinizer.wire.wire_session_relay import AgentProcess
 
 import pytest
 
-from knowop.watch_pr.rows import (
-    DISMISSED,
-    LABEL,
-    PullRequestRows,
-    Stored,
-    Watcher,
-)
+from knowop.watch_pr.rows import DISMISSED, LABEL, PullRequestRows, Stored, Watcher
 
 
 if TYPE_CHECKING:

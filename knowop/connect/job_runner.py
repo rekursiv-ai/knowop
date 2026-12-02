@@ -158,11 +158,7 @@ def _oom_kills(events: Path | None) -> int:
     return 0
 
 
-def _memory_events(
-    cgroup: Path,
-    *,
-    root: Path = Path("/sys/fs/cgroup"),
-) -> Path | None:
+def _memory_events(cgroup: Path, *, root: Path = Path("/sys/fs/cgroup")) -> Path | None:
     """Return the ``memory.events`` of the cgroup a ``/proc/*/cgroup`` file names."""
     found = root / cgroup.read_text().split("::", 1)[-1].strip().lstrip("/")
     events = found / "memory.events"

@@ -604,10 +604,7 @@ def test_a_forks_copy_of_a_sub_agent_is_a_session_of_its_own(tmp_path: Path) -> 
         for cli_id, held in server.held.items()
         if cli_id.endswith("agent-a1")
     }
-    assert said == {
-        "s1/agent-a1": ["one", "hi"],
-        "s2/agent-a1": ["another", "hi"],
-    }
+    assert said == {"s1/agent-a1": ["one", "hi"], "s2/agent-a1": ["another", "hi"]}
 
 
 def test_a_codex_thread_it_spawned_goes_up_linked_from_another_day(
@@ -915,19 +912,14 @@ def test_a_server_that_predates_hiding_takes_only_what_may_be_open(
 # Failures.
 
 
-def test_a_session_that_fails_is_reported_and_the_batch_goes_on(
-    tmp_path: Path,
-) -> None:
+def test_a_session_that_fails_is_reported_and_the_batch_goes_on(tmp_path: Path) -> None:
     _ = _claude(tmp_path / "-w" / "s1.jsonl")
     _ = _claude_agent(tmp_path / "-w" / "s1", "a1", {})
     _ = _claude_agent(tmp_path / "-w" / "s1", "a2", {"parentAgentId": "a1"})
     unreadable = _claude(tmp_path / "-w" / "s2.jsonl")
     _ = _claude(tmp_path / "-w" / "s3.jsonl")
     _ = _claude(tmp_path / "-w" / "s4.jsonl")
-    server = _Server(
-        refused_ids=frozenset({"s1"}),
-        breaking_ids=frozenset({"s4"}),
-    )
+    server = _Server(refused_ids=frozenset({"s1"}), breaking_ids=frozenset({"s4"}))
     sessions = plan([tmp_path])
     unreadable.unlink()
 

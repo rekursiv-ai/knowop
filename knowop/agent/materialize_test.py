@@ -58,10 +58,7 @@ class TestTheJournal:
         self,
         tmp_path: Path,
     ) -> None:
-        records = [
-            UserMessage(content="what is 2+2?"),
-            AssistantMessage(content="4"),
-        ]
+        records = [UserMessage(content="what is 2+2?"), AssistantMessage(content="4")]
 
         path = materialize(records, sealed=[None, None], folder=tmp_path)
 

@@ -4,11 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from trackinizer.wire.wire_host_job import (
-    HostJobSubmit,
-    HostJobView,
-    ReadReply,
-)
+from trackinizer.wire.wire_host_job import HostJobSubmit, HostJobView, ReadReply
 
 import pytest
 
@@ -47,13 +43,7 @@ class _Server:
         """Reject unexpected polling."""
         raise AssertionError(f"Unexpected polling of job {job_id}.")
 
-    def host_job_log(
-        self,
-        job_id: int,
-        *,
-        offset: int,
-        wait: float,
-    ) -> ReadReply:
+    def host_job_log(self, job_id: int, *, offset: int, wait: float) -> ReadReply:
         """Reject unexpected log reads."""
         raise AssertionError(f"Unexpected log read for {job_id} at {offset=} {wait=}.")
 

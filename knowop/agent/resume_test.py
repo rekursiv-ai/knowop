@@ -33,14 +33,8 @@ from treekle import immutable
 import pytest
 
 from knowop.agent import resume
-from knowop.agent.errors import (
-    LossyConversionError,
-    NotResumableError,
-)
-from knowop.agent.resume import (
-    JournalChoice,
-    session_journal,
-)
+from knowop.agent.errors import LossyConversionError, NotResumableError
+from knowop.agent.resume import JournalChoice, session_journal
 from knowop.agent.truncate import NOTE
 
 
@@ -258,9 +252,7 @@ class TestTheJournalAProcessWrites:
                 lossy=False,
             )
 
-    def test_every_native_part_restores_as_stored_whichever_cli_wrote_it(
-        self,
-    ) -> None:
+    def test_every_native_part_restores_as_stored_whichever_cli_wrote_it(self) -> None:
         """The records are provider-neutral: sagent reads its turns from them as stored."""
         claude: list[SessionRecord] = [
             UserMessage(content="read it"),
@@ -401,9 +393,7 @@ class TestAHostThatLacksTheSessionsSignIn:
         }
         assert choice.unoffered == ""
 
-    def test_a_model_the_host_lacks_stays_on_the_key_its_provider_extends(
-        self,
-    ) -> None:
+    def test_a_model_the_host_lacks_stays_on_the_key_its_provider_extends(self) -> None:
         """``AnthropicSub`` is an ``Anthropic``: the same model, settings and account."""
         choice, stood = _restored_on(
             _PLAN,
@@ -467,7 +457,7 @@ class TestAHostThatLacksTheSessionsSignIn:
         """Sagent resumes on the last; an earlier one it no longer uses is no refusal."""
         stored = _Stored(
             parts={
-                0: (f"{uuid4().hex}.jsonl", "sagent", [_model(_PLAN), _model(_SOL)]),
+                0: (f"{uuid4().hex}.jsonl", "sagent", [_model(_PLAN), _model(_SOL)])
             },
         )
 

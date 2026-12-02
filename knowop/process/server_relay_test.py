@@ -199,9 +199,7 @@ async def test_a_send_that_reaches_no_one_is_told_to_its_sender_with_why(
         team.send("worker", "lead#412", "status?")
 
     assert _told(team, "worker") == [_not_delivered(why)]
-    assert caplog.messages == [
-        f"message from worker to lead#412 not delivered: {why}",
-    ]
+    assert caplog.messages == [f"message from worker to lead#412 not delivered: {why}"]
 
 
 @pytest.mark.asyncio
@@ -262,9 +260,7 @@ async def test_a_send_waiting_as_the_process_ends_is_sent_or_told_as_not_sent(
     held.set()
 
     assert _told(team, "worker") == [
-        _not_delivered(
-            "this process ended before the server said whether it arrived",
-        ),
+        _not_delivered("this process ended before the server said whether it arrived"),
     ]
     assert _told(team, "Agent") == [
         _not_delivered("this process ended before it was sent"),

@@ -59,11 +59,7 @@ def test_the_module_prints_the_usage(
     monkeypatch.delitem(sys.modules, "knowop.jobs.__main__", raising=False)
 
     with pytest.raises(SystemExit) as exited:
-        _ = runpy.run_module(
-            "knowop.jobs",
-            run_name="__main__",
-            alter_sys=True,
-        )
+        _ = runpy.run_module("knowop.jobs", run_name="__main__", alter_sys=True)
 
     assert exited.value.code == 0
     out, err = capsys.readouterr()

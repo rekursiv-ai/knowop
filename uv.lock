@@ -431,8 +431,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.16.dev8+g774208343"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#774208343850f9d29e2e3d09ec59722a3cdea269" }
+version = "0.1.16.dev9+g808d1eb8a"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#808d1eb8ae6b19a65a719d915afbf9b7e5cf825d" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -666,40 +666,40 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufft", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cufile", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusolver", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-cusolver", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvtx", marker = "platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
 ]
 
 [[package]]
@@ -2991,8 +2991,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.7.dev16+g11ee806f9"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#11ee806f9aa398480ef44581e8388fa893423972" }
+version = "0.2.7.dev18+g5b9e6d6a5"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#5b9e6d6a53e54f161b074c355f0d1a5c442b6c4d" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },
@@ -3322,8 +3322,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.16.dev53+g24777778c"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#24777778c35ff18a76a4a2569bc45b31482653b9" }
+version = "0.1.16.dev56+g33667f740"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#33667f740635e7787a3f117db6cec3d3c137c2bf" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3670,8 +3670,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.22.dev9+gec3d413b1"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#ec3d413b1c824afcc1ec88bc2b28fc125af10aff" }
+version = "0.1.22.dev10+ge1c106447"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#e1c106447d3aa09b3065c93ebc29a601314a4fb4" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },

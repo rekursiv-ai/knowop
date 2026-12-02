@@ -388,12 +388,7 @@ def test_status_lists_gpu_and_host_jobs_together_newest_first(
 
 @pytest.mark.parametrize(
     ("gpu", "host", "listed"),
-    [
-        (503, 200, ["9"]),
-        (200, 404, ["7", "6"]),
-        (200, 401, ["7", "6"]),
-        (503, 503, []),
-    ],
+    [(503, 200, ["9"]), (200, 404, ["7", "6"]), (200, 401, ["7", "6"]), (503, 503, [])],
 )
 def test_status_lists_what_a_server_that_runs_one_kind_holds(
     server: _Server,

@@ -265,7 +265,7 @@ class KnowOpTools:
             case "host.resume":
                 return "\n".join(
                     resumed_lines(
-                        resume_knowhost(client, named_knowhost(client, name)),
+                        resume_knowhost(client, named_knowhost(client, name))
                     ),
                 )
             case "session.budget" if name:
@@ -327,10 +327,7 @@ class KnowOpTools:
                     return "trax.write requires a command"
                 if self._session_id is None:
                     return "trax.write requires a caller session"
-                return self._records.write(
-                    command,
-                    actor=f"{label}#{self._session_id}",
-                )
+                return self._records.write(command, actor=f"{label}#{self._session_id}")
             case "campaign.score":
                 return self._scored(score)
 
@@ -402,10 +399,9 @@ class KnowOpTools:
 
     def _number(self, session_id: UUID) -> int:
         """Return the session's number, as ``AgentSession#N`` and ``LABEL#N`` name it."""
-        return from_plain(
-            self._client.get(f"/api/inquiries/{session_id}"),
-            _Numbered,
-        )["seq"]
+        return from_plain(self._client.get(f"/api/inquiries/{session_id}"), _Numbered)[
+            "seq"
+        ]
 
     # The campaign limit is the person's Each campaign budget on the Usage page: their
     # total on each campaign, on every kind of work, model and lane. A server without

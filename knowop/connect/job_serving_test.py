@@ -39,12 +39,7 @@ from trackinizer.wire.wire_host_job import (
 import pytest
 
 from knowop.connect import job_repo, job_serving
-from knowop.connect.job_folder import (
-    Ended,
-    JobBinding,
-    JobFolder,
-    Launch,
-)
+from knowop.connect.job_folder import Ended, JobBinding, JobFolder, Launch
 from knowop.connect.job_repo import FetchError, Repos
 from knowop.connect.job_serving import JobServing, SystemdLauncher
 
@@ -261,9 +256,7 @@ def started_threads(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
 
 
 @pytest.fixture
-def lock_retries_released(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[threading.Event]:
+def lock_retries_released(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
     """Hold a real lock's retry at its clock boundary until the lock is released."""
     release = threading.Event()
 
@@ -291,9 +284,7 @@ def test_preparation_has_only_one_active_fetch(
         _until(lambda: bool(repos.fetching))
         assert [
             t.name for t in started_threads if t.name.startswith("jobs-fetch-")
-        ] == [
-            "jobs-fetch-7",
-        ]
+        ] == ["jobs-fetch-7"]
         assert len(repos.fetching) == 1
     finally:
         gate.set()
@@ -1114,9 +1105,7 @@ def test_only_one_worktree_cleanup_runs_at_a_time(
         rig.daemon.step()
         assert [
             t.name for t in started_threads if t.name.startswith("jobs-clean-")
-        ] == [
-            "jobs-clean-7",
-        ]
+        ] == ["jobs-clean-7"]
         assert entered == [folders[0].src]
     finally:
         os.close(fd)

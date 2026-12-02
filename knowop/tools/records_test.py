@@ -238,11 +238,7 @@ def test_lays_a_table_out_to_its_own_width() -> None:
 def test_answers_a_client_it_cannot_build_as_the_commands_error() -> None:
     """A key never goes over plain http to another computer; the model reads why."""
     transport = _Server()
-    reads = Records(
-        "http://records.test",
-        api_key="agent-key",
-        transport=transport,
-    )
+    reads = Records("http://records.test", api_key="agent-key", transport=transport)
 
     said = reads.read("version")
 

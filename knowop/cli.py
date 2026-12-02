@@ -238,8 +238,7 @@ def _peeled(args: list[str]) -> tuple[str, list[str]]:
     # knowop's own verbs reach the server a profile names, never one a flag rewrites.
     if top.host is not None or top.port is not None:
         raise ClientError(
-            "knowop reads --profile alone before its verb; --host and --port are "
-            "trax's",
+            "knowop reads --profile alone before its verb; --host and --port are trax's",
         )
     return top.profile or "", [*unknown, *top.rest]
 
@@ -776,9 +775,7 @@ def _server(target: str) -> str:
     if "://" in target:
         return target
     if re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", target) is None:
-        raise ClientError(
-            f"{target!r} is neither an org name, such as acme, nor a URL",
-        )
+        raise ClientError(f"{target!r} is neither an org name, such as acme, nor a URL")
     return f"https://{target}.knowop.ai"
 
 
@@ -839,16 +836,10 @@ def _log_out_host(http: Client, host: str) -> None:
     """Log ``host`` out on the server, and say what stopped."""
     out = http.logout_host(host)
     runs = ", ".join(run.run or str(run.session_id) for run in out.runs) or "none"
-    echo(
-        f"logged out: host {host}; runs stopped: {runs}; keys revoked: {out.keys}",
-    )
+    echo(f"logged out: host {host}; runs stopped: {runs}; keys revoked: {out.keys}")
 
 
-def _remove_service(
-    services: service.Services | None,
-    name: str,
-    server: str,
-) -> None:
+def _remove_service(services: service.Services | None, name: str, server: str) -> None:
     """Remove the connect service of ``name`` on ``server`` from here, if it is here."""
     if services is not None and services.remove(name, server):
         echo(f"removed: the connect service of host {name} on this computer")
@@ -1116,10 +1107,7 @@ def _connect(
     check_name(name)
     # A saved login the server now refuses (its host was logged out elsewhere) is
     # no login: at a terminal connect logs in again, and a service's run says so.
-    found = next(
-        (each for each in _logins(named) if each[1].url == server),
-        None,
-    )
+    found = next((each for each in _logins(named) if each[1].url == server), None)
     if found is not None and _accepted(found[1]):
         profile, url, token = found[0], found[1].url, ""
         # The server connected to at a terminal is the one knowop's verbs then use; a

@@ -18,13 +18,7 @@ import pytest
 
 from knowop.agent import placement
 from knowop.agent.conftest import _CANVAS, _SESSION, _Client
-from knowop.agent.placement import (
-    Output,
-    git_ref,
-    place_run,
-    placement_env,
-    run_git,
-)
+from knowop.agent.placement import Output, git_ref, place_run, placement_env, run_git
 
 
 if TYPE_CHECKING:

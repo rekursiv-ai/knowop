@@ -11,6 +11,4 @@ from __future__ import annotations
 from knowop.lib.testing.runner import test_main
 
 
-__all__ = [
-    "test_main",
-]
+__all__ = ["test_main"]

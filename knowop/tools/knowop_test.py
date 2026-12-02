@@ -276,10 +276,7 @@ async def test_server_refusal_is_a_tool_answer(action: knowop.Action) -> None:
     client = _Client()
     client.api.refuse = 402
     assert (
-        await _tools(client).act(
-            action=action,
-            name="knowhost-0b5e9a101c2d",
-        )
+        await _tools(client).act(action=action, name="knowhost-0b5e9a101c2d")
         == "the server answered 402."
     )
 
@@ -336,10 +333,7 @@ async def test_preflight_tool_has_no_caller_and_opens_no_session() -> None:
 async def test_launch_refuses_a_blank_label_before_opening_a_session() -> None:
     client = _Client()
     assert (
-        await _tools(client).act(
-            action="session.launch",
-            name=" ",
-        )
+        await _tools(client).act(action="session.launch", name=" ")
         == "the agent label must not be blank"
     )
     assert client.starts == client.started == []
@@ -350,14 +344,7 @@ async def test_launch_defaults_the_label_and_the_most_per_campaign() -> None:
     client = _Client()
     assert await _tools(client).act(action="session.launch") == "Agent#412"
     assert client.started == [
-        ProcessSpec(
-            args=(
-                "--name",
-                "Agent",
-                "--max-budget-usd",
-                "5",
-            ),
-        ),
+        ProcessSpec(args=("--name", "Agent", "--max-budget-usd", "5")),
     ]
 
 
@@ -445,10 +432,7 @@ async def test_set_budget_changes_only_the_campaign_limit(
         == "The campaign limit is now $30."
     )
     assert client.puts == [
-        (
-            "/api/addons/knowspend/limits",
-            {"account": "ada@x.test", "limits": sent},
-        ),
+        ("/api/addons/knowspend/limits", {"account": "ada@x.test", "limits": sent}),
     ]
     assert client.starts == client.started == []
 
@@ -838,10 +822,7 @@ async def test_trax_writes_records_as_the_calling_agent_of_its_session() -> None
         await tools.act(action="trax.write", command="trax issue 7 owner to lead"),
     ]
 
-    assert said == [
-        "set: Issue#7 status = complete\n",
-        "set: Issue#7 owner = lead\n",
-    ]
+    assert said == ["set: Issue#7 status = complete\n", "set: Issue#7 owner = lead\n"]
     assert server.written == [
         (
             ("PUT", "/api/inquiries/{target_id}/status"),

@@ -605,10 +605,7 @@ def test_stopping_boots_out_each_connect_agent_and_keeps_its_definition(
     assert launchctl.calls == [
         call
         for target in targets
-        for call in (
-            ["launchctl", "print", target],
-            ["launchctl", "bootout", target],
-        )
+        for call in (["launchctl", "print", target], ["launchctl", "bootout", target])
     ]
     assert launchctl.menubar == []
     assert sorted((tmp_path / "agents").iterdir()) == kept
@@ -985,10 +982,7 @@ def test_a_definition_that_does_not_stop_stays(tmp_path: Path) -> None:
             manager="launchd",
             folder=tmp_path / "agents",
             run=_Manager(bootout=(5, "")),
-        ).remove(
-            "ada-mac",
-            _SERVER,
-        )
+        ).remove("ada-mac", _SERVER)
 
     assert [p.name for p in (tmp_path / "agents").iterdir()] == [f"{_LABEL}.plist"]
 
@@ -1034,9 +1028,7 @@ def test_an_older_macos_says_true_for_a_disabled_agent(tmp_path: Path) -> None:
             folder=tmp_path / "agents",
             run=launchctl,
         ).every()
-    ] == [
-        True,
-    ]
+    ] == [True]
 
 
 def test_each_installed_unit_reads_back_with_whether_it_is_disabled(
@@ -1053,13 +1045,7 @@ def test_each_installed_unit_reads_back_with_whether_it_is_disabled(
         Connect(name="ada-mac", server=_SERVER, flags=("--sandbox",), disabled=True),
     ]
     assert systemctl.calls == [
-        [
-            "systemctl",
-            "--user",
-            "list-unit-files",
-            "--no-legend",
-            "knowop-connect-*",
-        ],
+        ["systemctl", "--user", "list-unit-files", "--no-legend", "knowop-connect-*"],
     ]
 
 
@@ -1134,9 +1120,7 @@ def test_systemd_says_when_lingering_is_off(
     assert loginctl.calls[0][3:] == ["-p", "Linger"]
 
 
-def test_launchd_keeps_an_agent_across_logouts_and_asks_nothing(
-    tmp_path: Path,
-) -> None:
+def test_launchd_keeps_an_agent_across_logouts_and_asks_nothing(tmp_path: Path) -> None:
     run = _Manager()
 
     assert not Services(

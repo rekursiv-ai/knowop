@@ -53,12 +53,7 @@ if TYPE_CHECKING:
     import pydantic
 
     from knowop.connect import job_limits
-    from knowop.jobs import (
-        host_job,
-        job_fetch,
-        job_source,
-        job_ssh,
-    )
+    from knowop.jobs import host_job, job_fetch, job_source, job_ssh
     from knowop.jobs.job_source import BundleInfo, Snapshot
     from knowop.jobs.job_ssh import Gate, Runner, Tools
 else:
@@ -147,10 +142,7 @@ class Job(Command):
                 "--memory SIZE",
                 f"with --host: the job's memory cap, such as 8G (default {_MEMORY})",
             ),
-            (
-                "--gpus N",
-                "GPUs for the job, 1 to 8; 0 too with --host (default 1)",
-            ),
+            ("--gpus N", "GPUs for the job, 1 to 8; 0 too with --host (default 1)"),
             (
                 "--minutes M",
                 "wall-clock limit, 1 to 360; to 1440 with --host (default 10)",
@@ -319,9 +311,7 @@ class Job(Command):
                     include_untracked=flags.include_untracked,
                 )
             case "submit" if flags.memory is not None:
-                raise ClientError(
-                    "--memory caps a job on a host: add --host NAME",
-                )
+                raise ClientError("--memory caps a job on a host: add --host NAME")
             case "submit":
                 cls.run_submit(
                     _rig(client_factory),
@@ -431,12 +421,7 @@ class Job(Command):
 
         """
         try:
-            host_job.run_logs(
-                client,
-                job,
-                follow=follow,
-                sink=_TextSink(out_stream()),
-            )
+            host_job.run_logs(client, job, follow=follow, sink=_TextSink(out_stream()))
         except KeyboardInterrupt:
             raise SystemExit(130) from None
 
@@ -752,12 +737,7 @@ def _read_gate(rig: Rig, job: int) -> Generator[Gate]:
         yield job_ssh.Gate(key, grant, runner=rig.runner, tools=rig.tools)
 
 
-def _upload(
-    gate: Gate,
-    snap: Snapshot,
-    scratch: Path,
-    grant: Grant,
-) -> BundleInfo:
+def _upload(gate: Gate, snap: Snapshot, scratch: Path, grant: Grant) -> BundleInfo:
     """Send the snapshot as a thin bundle, or a full one if the node rejects it."""
     if snap.shallow:
         echo(

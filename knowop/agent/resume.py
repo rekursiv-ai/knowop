@@ -27,10 +27,7 @@ from trackinizer.lib.userdirs import state_dir
 from trackinizer.sagent.journal.types import SessionRecord, UncategorizedRecord
 from treekle import from_plain, immutable
 
-from knowop.agent.errors import (
-    LossyConversionError,
-    NotResumableError,
-)
+from knowop.agent.errors import LossyConversionError, NotResumableError
 from knowop.agent.materialize import materialize
 from knowop.agent.truncate import was_truncated, without_note
 

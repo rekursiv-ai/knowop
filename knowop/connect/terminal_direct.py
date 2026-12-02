@@ -283,9 +283,7 @@ class DirectRouter:
             await peer.close()
 
     async def _signal_out(self, signal: DirectSignal) -> None:
-        await self._relay(
-            encode_frame(Frame.SIGNAL, signal.model_dump_json().encode()),
-        )
+        await self._relay(encode_frame(Frame.SIGNAL, signal.model_dump_json().encode()))
 
     def _on_message(self, peer: DirectPeer, data: bytes) -> None:
         if peer is self._peer:
@@ -349,10 +347,7 @@ class DirectRouter:
             self._keepalive = asyncio.create_task(self._report_idle())
 
     def _fence(self) -> bytes:
-        route = wire_terminals.encode_route(
-            wire_terminals.ROUTE_DIRECT,
-            self._ring.end,
-        )
+        route = wire_terminals.encode_route(wire_terminals.ROUTE_DIRECT, self._ring.end)
         return encode_frame(Frame.ROUTE, route)
 
     async def _fence_or_return(self, payload: bytes) -> None:

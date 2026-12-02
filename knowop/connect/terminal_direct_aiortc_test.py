@@ -16,10 +16,7 @@ from trackinizer.mock_test_support import AsyncMockProtocol
 import pytest
 
 from knowop.connect import terminal_direct_aiortc
-from knowop.connect.terminal_direct_aiortc import (
-    AiortcPeer,
-    aiortc_peer_factory,
-)
+from knowop.connect.terminal_direct_aiortc import AiortcPeer, aiortc_peer_factory
 
 
 pytestmark = pytest.mark.asyncio

@@ -17,11 +17,7 @@ from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import data_dir
 from trackinizer.trax.commands import TraxArgumentParser
 from trackinizer.trax.context import CWD, ERR_STREAM
-from trackinizer.wire.wire_job import (
-    GrantStatus,
-    StartBody,
-    SubmitBody,
-)
+from trackinizer.wire.wire_job import GrantStatus, StartBody, SubmitBody
 
 import pytest
 
@@ -287,12 +283,7 @@ def test_the_other_verbs_never_include_untracked(
 
 @pytest.mark.parametrize(
     "rest",
-    [
-        ["nonsense"],
-        ["logs"],
-        ["logs", "seven"],
-        ["results", "7", "--to"],
-    ],
+    [["nonsense"], ["logs"], ["logs", "seven"], ["results", "7", "--to"]],
 )
 def test_a_malformed_command_is_refused_before_any_request(rest: list[str]) -> None:
     with pytest.raises(SystemExit) as err:
@@ -880,10 +871,7 @@ def test_a_job_that_never_queues_is_reported_after_five_minutes(
     _ = _fake_source(monkeypatch, tmp_path)
     world.server.views = [_job("starting")]
 
-    with pytest.raises(
-        ClientError,
-        match=r"^job 7 was not queued within 5 minutes$",
-    ):
+    with pytest.raises(ClientError, match=r"^job 7 was not queued within 5 minutes$"):
         _submit(world)
 
     assert world.time.slept == [2] * 150
@@ -1033,9 +1021,7 @@ def test_a_server_that_answers_early_is_polled_at_most_once_a_second(
     assert world.time.slept == slept
 
 
-def test_ctrl_c_while_following_ends_quietly_and_removes_the_key(
-    world: _Rig,
-) -> None:
+def test_ctrl_c_while_following_ends_quietly_and_removes_the_key(world: _Rig) -> None:
     world.node.interrupt = True
 
     with pytest.raises(SystemExit) as err:

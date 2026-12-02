@@ -47,10 +47,7 @@ from trackinizer.trax.verbs import (
     Search,
     Version,
 )
-from trackinizer.wire.wire_process_keys import (
-    RECORD_WRITE_ROUTES,
-    RECORDS_ROUTES,
-)
+from trackinizer.wire.wire_process_keys import RECORD_WRITE_ROUTES, RECORDS_ROUTES
 
 
 if TYPE_CHECKING:

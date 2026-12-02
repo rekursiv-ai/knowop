@@ -25,12 +25,7 @@ from uuid import UUID
 import json
 
 from sagent.journal import types as session_types
-from sagent.journal.types import (
-    AgentMessage,
-    UserMessage,
-    stored_plain,
-    stored_record,
-)
+from sagent.journal.types import AgentMessage, UserMessage, stored_plain, stored_record
 from sagent.model import types as model_types
 from sagent.runtime import types as runtime_types
 from sagent.runtime.types import ModelHalt

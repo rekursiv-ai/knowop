@@ -38,12 +38,7 @@ from treekle import PlainTree, immutable
 
 import pytest
 
-from knowop.process.codec import (
-    CLASSES,
-    event_payload,
-    input_message,
-    told_canvas,
-)
+from knowop.process.codec import CLASSES, event_payload, input_message, told_canvas
 
 
 if TYPE_CHECKING:
@@ -135,9 +130,7 @@ def test_a_person_s_line_becomes_a_message_named_by_its_author() -> None:
         extra={"author": "eve@example.com"},
     )
 
-    assert input_message(
-        _input("UserMessage", event_payload(said)),
-    ) == AgentMessage(
+    assert input_message(_input("UserMessage", event_payload(said))) == AgentMessage(
         content="hi",
         attachments=said.attachments,
         sender="dan@example.com",
@@ -247,9 +240,9 @@ def test_a_line_naming_no_canvas_reads_as_it_was_typed(extra: dict[str, JSON]) -
 def test_a_halt_reads_as_a_halt_of_the_author_the_server_set() -> None:
     """Whatever the payload says of who asked."""
     for claimed in (ModelHalt(), ModelHalt(sender="eve@example.com")):
-        assert input_message(
-            _input("ModelHalt", event_payload(claimed)),
-        ) == ModelHalt(sender="dan@example.com")
+        assert input_message(_input("ModelHalt", event_payload(claimed))) == ModelHalt(
+            sender="dan@example.com",
+        )
 
 
 def test_a_slash_line_reads_as_a_command() -> None:

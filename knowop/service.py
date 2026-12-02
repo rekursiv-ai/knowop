@@ -63,14 +63,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-__all__ = [
-    "Connect",
-    "Services",
-    "here",
-    "knowop_version",
-    "rotate_log",
-    "server_tag",
-]
+__all__ = ["Connect", "Services", "here", "knowop_version", "rotate_log", "server_tag"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -253,7 +246,7 @@ class Services:
         launchd = self.manager == "launchd"
         paths = sorted(
             self.folder.glob(
-                _CONNECT_PLISTS if launchd else "knowop-connect-*.service",
+                _CONNECT_PLISTS if launchd else "knowop-connect-*.service"
             ),
         )
         if not paths:
@@ -403,10 +396,7 @@ class Services:
     def _launcher(self, name: str) -> bool:
         """Install the launcher ``name``, which runs this knowop; say if it was so."""
         path = data_dir() / "rekursiv-ai" / "knowop" / "launchers" / name
-        self.install_app(
-            data_dir() / "rekursiv-ai" / "knowop" / "KnowOp.app",
-            self.run,
-        )
+        self.install_app(data_dir() / "rekursiv-ai" / "knowop" / "KnowOp.app", self.run)
         unchanged = _put(path, _script(self._program()), mode=0o755)
         # Set again at each write, which drops it: it is the file's extended attributes.
         if self.menubar_problem() is None:
