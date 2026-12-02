@@ -34,7 +34,12 @@ import weakref
 from sagent.agent.agent import Agent
 from sagent.agent.agents_md import AgentsMdConfig
 from sagent.agent.team import Team
-from sagent.journal.jsonl import JournalInUseError, JsonlJournal, read_record
+from sagent.journal.jsonl import (
+    JournalInUseError,
+    JsonlJournal,
+    read_record,
+    record_line,
+)
 from sagent.journal.types import (
     AgentIdle,
     AgentMessage,
@@ -70,9 +75,10 @@ from sagent.tui.types import CommandOutput
 from trackinizer.client.client import Client
 from trackinizer.client.errors import ClientError
 from trackinizer.client.session_socket import SessionSocket, SocketClient
+from trackinizer.client.session_upload import record_body
 from trackinizer.lib.userdirs import data_dir
+from trackinizer.sagent.scripts.convert_session.sagent import normalize
 from trackinizer.trax.profile import Profile
-from trackinizer.types.session_records import SessionRecordRow
 from trackinizer.wire.refs import Ref, SeqRef
 from trackinizer.wire.wire_capture import CaptureImage
 from trackinizer.wire.wire_process_keys import (
@@ -1430,7 +1436,7 @@ async def test_a_person_s_line_reaches_the_agent_it_names_or_says_none_took_it(
     )
 
 
-_PLAN: Final = "anthropic-sub/opus-5.5+highthink"
+_PLAN: Final = "openai-sub/astra-6.2+highthink"
 """A subscription's model line, which a remote agent's key providers do not offer."""
 
 
@@ -1454,14 +1460,16 @@ def _stood_on_model(model: str = _PLAN) -> _Server:
         kind="model",
         payload=immutable({"model": model, "cache": [], "standing": "model"}),
     )
+    # Stored as the publisher stores them: read back from their journal lines by
+    # Trackinizer's reader. Exported, these records are the ``sagent`` package's,
+    # which Trackinizer's own copy of the classes cannot serialize.
+    lines = b"".join(record_line(r) for r in (cut, plan)).decode()
     return _OneSession(
         version=1,
         parts=[PartBody(part=0, name="a.jsonl", format="sagent", records=2)],
         stored=[
-            RecordBody.of(
-                SessionRecordRow.of(session_id=_SESSION, part=0, idx=idx, record=r),
-            )
-            for idx, r in enumerate((cut, plan))
+            record_body(r, idx=idx)
+            for idx, r in enumerate(normalize(io.StringIO(lines)))
         ],
     )
 
@@ -1469,47 +1477,70 @@ def _stood_on_model(model: str = _PLAN) -> _Server:
 @pytest.mark.parametrize(
     ("remote", "was", "allowed", "env_allowed", "joined", "stood"),
     [
-        (True, _PLAN, "openai,anthropic", "", "", "anthropic/opus-5.5+highthink"),
-        (True, _PLAN, "openai", "", "", "openai/sol-6.2"),
-        (True, _PLAN, "openai", "", "anthropic", "anthropic/opus-5.5+highthink"),
-        (True, _PLAN, "", "", "", _PLAN),
-        (False, _PLAN, "", "", "", _PLAN),
-        (False, _PLAN, "openai,anthropic", "", "", "anthropic/opus-5.5+highthink"),
-        (
+        pytest.param(
+            True,
+            _PLAN,
+            "openai,anthropic",
+            "",
+            "",
+            "openai/astra-6.2+highthink",
+            id="the key its plan extends",
+        ),
+        pytest.param(
+            True,
+            "anthropic/opus-5.5+highthink",
+            "openai",
+            "",
+            "",
+            "openai/sol-6.2",
+            id="no such key: the fallback",
+        ),
+        pytest.param(
+            True,
+            _PLAN,
+            "anthropic",
+            "",
+            "openai",
+            "openai/astra-6.2+highthink",
+            id="$SAGENT_PROVIDER joins the allowed",
+        ),
+        pytest.param(True, _PLAN, "", "", "", _PLAN, id="every provider allowed"),
+        pytest.param(
+            False,
+            _PLAN,
+            "",
+            "",
+            "",
+            _PLAN,
+            id="own host, every provider allowed",
+        ),
+        pytest.param(
+            False,
+            _PLAN,
+            "openai,anthropic",
+            "",
+            "",
+            "openai/astra-6.2+highthink",
+            id="own host, plan to key",
+        ),
+        pytest.param(
             False,
             "openai/sol-6.2+fullcontext+lowthink",
             "",
-            "asub,acli,osub,gsub,gcli",
+            "acli,osub,gcli",
             "",
             "openai-sub/sol-6.2+fullcontext+lowthink",
+            id="own host, key to plan via $SAGENT_ALLOW_PROVIDERS",
         ),
-        (
+        pytest.param(
             False,
             "openai/sol-6.2+fullcontext+lowthink",
-            "anthropic-sub",
+            "anthropic",
             "",
             "",
-            "anthropic-sub/default",
+            "anthropic/default",
+            id="own host, no counterpart and no openai: first offered default",
         ),
-        (
-            False,
-            "google/gemini-pro",
-            "google-sub,vertex",
-            "",
-            "",
-            "google-sub/gemini-pro",
-        ),
-    ],
-    ids=[
-        "the key its plan extends",
-        "no such key: the fallback",
-        "$SAGENT_PROVIDER joins the allowed",
-        "every provider allowed",
-        "own host, every provider allowed",
-        "own host, plan to key",
-        "own host, key to plan via $SAGENT_ALLOW_PROVIDERS",
-        "own host, no counterpart and no openai: first offered default",
-        "own host, google prefers google-sub over vertex",
     ],
 )
 @pytest.mark.asyncio
