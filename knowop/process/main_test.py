@@ -1610,7 +1610,9 @@ async def test_a_remote_agent_resumes_on_what_its_providers_offer_and_says_so(
         [
             event_payload(
                 AgentMessage(
-                    sender="KnowOp", recipient="user", content=expected_notice
+                    sender="KnowOp",
+                    recipient="user",
+                    content=expected_notice,
                 ),
             ),
         ]
@@ -3778,7 +3780,10 @@ def test_on_starts_it_through_a_daemon_and_waits_for_it_to_attach(
     assert (server.starts[0].cli_session_id or "").startswith("chat:")
     assert server.started == [
         ProcessSpec(
-            host="vm", login_host="desk", cwd="~/src", args=("--model", "opus")
+            host="vm",
+            login_host="desk",
+            cwd="~/src",
+            args=("--model", "opus"),
         ),
     ]
     printed = capsys.readouterr()

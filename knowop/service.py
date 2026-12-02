@@ -246,7 +246,7 @@ class Services:
         launchd = self.manager == "launchd"
         paths = sorted(
             self.folder.glob(
-                _CONNECT_PLISTS if launchd else "knowop-connect-*.service"
+                _CONNECT_PLISTS if launchd else "knowop-connect-*.service",
             ),
         )
         if not paths:
