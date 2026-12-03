@@ -45,6 +45,7 @@ import sys
 import time
 
 from trackinizer.client.errors import ClientError
+from trackinizer.lib.posix import systemd
 from trackinizer.lib.userdirs import (
     base_dir_variables,
     config_dir,
@@ -56,7 +57,6 @@ from trackinizer.server.version import build_sha
 from treekle import from_plain
 
 from knowop import macos_app, menubar
-from knowop.connect import job_limits
 
 
 if TYPE_CHECKING:
@@ -106,13 +106,13 @@ class Services:
 
     manager: Literal["launchd", "systemd"]
     folder: Path
-    run: job_limits.Run
+    run: systemd.Run
     wait: Callable[[float], None] = time.sleep
     menubar_problem: Callable[[], str | None] = lambda: (
         "AppKit not asked: here() asks it"
     )
     set_icon: Callable[[Path], None] = menubar.set_icon
-    install_app: Callable[[Path, job_limits.Run], None] = lambda _app, _run: None
+    install_app: Callable[[Path, systemd.Run], None] = lambda _app, _run: None
 
     def start(self, connect: Connect) -> None:
         """Install ``connect``'s service and start it, or restart it when it runs.
@@ -469,7 +469,7 @@ class Services:
 
 
 def here(
-    run: job_limits.Run = job_limits.run,
+    run: systemd.Run = systemd.run,
     *,
     logind: Path = Path("/run/user"),
 ) -> Services | None:
@@ -685,7 +685,7 @@ def _refuse(argv: Sequence[str], code: int, out: str) -> None:
 
 
 def _with_variables(
-    run: job_limits.Run,
+    run: systemd.Run,
     variables: dict[str, str],
     argv: Sequence[str],
 ) -> tuple[int, str]:
@@ -698,7 +698,7 @@ def _with_variables(
 # The manager reads units from its own config folder, which a shell that moved its own
 # (XDG_CONFIG_HOME) does not move: a unit written by the shell's would never load.
 # systemd.unit(5) lists that folder first of the search path's ``.../systemd/user``.
-def _unit_folder(run: job_limits.Run) -> Path:
+def _unit_folder(run: systemd.Run) -> Path:
     """Return the folder of the user's own units that this systemd reads, as it says."""
     _, out = run(["systemctl", "--user", "show", "--property=UnitPath", "--value"])
     for each in out.split():

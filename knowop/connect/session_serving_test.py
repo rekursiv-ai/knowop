@@ -54,7 +54,7 @@ from knowop.connect.wake import Wake
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 
-    from knowop.connect.job_limits import Run
+    from trackinizer.lib.posix.systemd import Run
 
 
 _HOST: Final = uuid.UUID(int=1)

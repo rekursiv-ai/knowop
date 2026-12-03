@@ -139,6 +139,8 @@ async def test_a_send_is_posted_later_in_order_as_this_session_s_agent(
         root="Agent",
     ) as relay:
         team.relay = relay
+        # The server names this session's agents to no peer reached through it.
+        assert relay.suffix == ""
         team.send("worker", "lead#412", "status?")
         # A label may hold ``#``: the session is what follows the last one.
         team.send("worker", "lead#a#413", "and now?")

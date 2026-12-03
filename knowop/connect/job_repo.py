@@ -27,9 +27,9 @@ import subprocess
 import time
 import uuid
 
+from trackinizer.lib.posix.systemd import run, scope_argv
 from trackinizer.wire.wire_host_job import remote_protocol
 
-from knowop.connect.job_limits import run, scope_argv
 from knowop.jobs.job_source import clean_env
 from knowop.jobs.job_ssh import require_tool
 

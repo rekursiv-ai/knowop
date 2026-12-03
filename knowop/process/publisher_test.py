@@ -1211,6 +1211,8 @@ async def test_what_sagent_shows_of_an_agent_below_a_child_goes_up_once_under_it
 class _Far:
     """An agent on another machine, which takes what it is sent and says nothing."""
 
+    suffix = ""
+
     def send(
         self,
         *,

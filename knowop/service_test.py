@@ -28,7 +28,7 @@ from knowop.service import Connect, Services
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from knowop.connect.job_limits import Run
+    from trackinizer.lib.posix.systemd import Run
 
 
 _SERVER: Final = "https://acme.knowop.ai"
