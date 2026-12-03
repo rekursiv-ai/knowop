@@ -89,6 +89,11 @@ class ServerRelay(AsyncResource):
     flush_sec: ClassVar[float] = 10.0
     """How long closing waits for the sends still waiting to be posted."""
 
+    @property
+    def suffix(self) -> str:
+        """Return ``""``: the server names this session's agents to no one here."""
+        return ""
+
     def __init__(
         self,
         client: AgentMessenger,

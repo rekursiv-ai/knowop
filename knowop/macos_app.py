@@ -26,7 +26,7 @@ import sys
 
 
 if TYPE_CHECKING:
-    from knowop.connect import job_limits
+    from trackinizer.lib.posix import systemd
 
 
 __all__ = ["command", "install", "probe"]
@@ -92,7 +92,7 @@ def command(app: Path) -> list[str]:
 
 # Rebuilt only for a new Python: the same bytes keep what the person answered macOS.
 # Failure costs the name alone: the launcher runs knowop directly when the app won't.
-def install(app: Path, run: job_limits.Run) -> None:
+def install(app: Path, run: systemd.Run) -> None:
     """Build ``app`` from this Python, unless it is built already.
 
     Args:

@@ -34,6 +34,7 @@ import threading
 import time
 
 from trackinizer.client.errors import ClientError
+from trackinizer.lib.posix.systemd import Run, run, scope_argv
 from trackinizer.trax.render import echo
 from trackinizer.wire.wire_host_job import (
     WAIT_MAX_SEC,
@@ -49,7 +50,6 @@ from trackinizer.wire.wire_host_job import (
 
 from knowop.connect import job_runner
 from knowop.connect.job_folder import Ended, JobBinding, JobFolder, Launch
-from knowop.connect.job_limits import Run, run, scope_argv
 from knowop.connect.job_repo import FetchError
 from knowop.connect.trax_context import inherited_trax_context
 
