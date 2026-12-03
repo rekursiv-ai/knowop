@@ -11,40 +11,88 @@ keys alone, so a session that ran on a subscription (``anthropic-sub``) would no
 resume there: sagent resumes on the model its journal stood, or not at all. The
 restore forgets each cached model the host lacks, and moves a model it lacks to the
 same model on the keyed provider its provider extends, else to a fallback.
+
+A restore brings the session's agents back too. Its journal stands a record for each
+agent still running (a persistent child, a watcher), naming that agent's own journal
+on the host that wrote it. Each such agent's session is the one spawned below this one
+whose part is named for that journal's folder, as the publisher names it (a fork's
+copies keep their parts' names and ``cli_session_id``); it is restored the same way, in
+a folder of the new journal's, as sagent places a child's (``child_journal``), and the
+record names it there. The publisher goes on in that session, re-opened by its
+``cli_session_id`` below its spawner's. An agent whose session is not found, names no
+``cli_session_id`` or does not restore is left out, as before, and named in
+:attr:`JournalChoice.lost`. One whose model moved, as the session's own may, is named
+in :attr:`JournalChoice.switched`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, TypedDict
+from typing import TYPE_CHECKING, Final, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4
 
+import logging
 import re
 
-from trackinizer.client.conversation import read_part
+from trackinizer.client.conversation import PartReader, read_part
+from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import state_dir
-from trackinizer.sagent.journal.types import SessionRecord, UncategorizedRecord
-from treekle import from_plain, immutable
+from trackinizer.sagent.journal.types import (
+    SessionRecord,
+    UncategorizedRecord,
+    apply_standing,
+)
+from treekle import ReadError, from_plain, immutable
 
-from knowop.agent.errors import LossyConversionError, NotResumableError
+from knowop.agent.errors import (
+    CiphertextDroppedError,
+    LossyConversionError,
+    NotResumableError,
+)
 from knowop.agent.materialize import materialize
 from knowop.agent.truncate import was_truncated, without_note
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Sequence
 
-    from trackinizer.client.conversation import PartReader
     from trackinizer.wire.wire_session_ir import PartBody
+    from treekle import PlainTree
 
 
-__all__ = ["JournalChoice", "session_journal"]
+__all__ = ["AgentReader", "JournalChoice", "RestoredAgent", "session_journal"]
 
 
 _STANDING_CHILDREN: Final = frozenset({"persistent_agent", "watcher"})
 """The standing records that make sagent start a child again from its journal, which
 a restored session's host does not hold."""
+
+logger = logging.getLogger(__name__)
+
+
+class AgentReader(PartReader, Protocol):
+    """What a restore needs of a client: a session's parts and records, and its row."""
+
+    def get(self, path: str, *, timeout: float | None = None) -> PlainTree:
+        """Read ``path``: a session's row and links, ``/api/web/get/<id>``."""
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RestoredAgent:
+    """An agent's journal a restore wrote, and the session it continues."""
+
+    session: UUID
+    """The agent's own session, which its journal's records go on in."""
+
+    cli_session_id: str
+    """The session's ``cli_session_id``: a start ``spawned_by`` its spawner's session
+    under it re-opens the session, as an agent process's key may."""
+
+    start: int
+    """The journal's first record not yet stored: the stored ones are its records."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -67,12 +115,24 @@ class JournalChoice:
     """The provider the session's model stood on, which this host lacks, so another
     stands in for it; empty when none does."""
 
+    agents: Mapping[Path, RestoredAgent] = field(
+        default_factory=dict[Path, RestoredAgent],
+    )
+    """Each agent's journal the restore wrote, at any depth, and what it continues."""
+
+    lost: tuple[str, ...] = ()
+    """The label of each running agent the restore could not bring back."""
+
+    switched: tuple[str, ...] = ()
+    """The label of each agent brought back whose model moved, as ``unoffered`` says
+    the session's own did."""
+
 
 def session_journal(
     session_id: UUID,
     parts: Sequence[PartBody],
     *,
-    client: PartReader,
+    client: AgentReader,
     lossy: bool,
     offered: Collection[str] = (),
     keyed: Collection[tuple[str, str]] = (),
@@ -87,7 +147,8 @@ def session_journal(
     Args:
       session_id: The session.
       parts: Its parts, as the server lists them.
-      client: Reads a part's records, to restore one.
+      client: Reads a part's records, to restore one, and the sessions spawned below
+        it, to restore its agents.
       lossy: Whether to restore a part holding a record capture cut.
       offered: The providers this host's agent may use, by their own names; empty
         for every provider, whose models a restore stands as they stood.
@@ -145,21 +206,73 @@ def _held_journal(folder: Path, part: PartBody) -> Path | None:
     return path if path.is_file() and _lines(path) >= part.records else None
 
 
-# Each part replays as it was captured, in order, into one journal. The journal goes on
-# where the last left off, so the records that restart a child are left out: the
-# child's own journal is on the host that wrote it.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Restore:
+    """What every journal of one restore is written with, its agents' too."""
+
+    client: AgentReader
+    lossy: bool
+    offered: Collection[str]
+    keyed: Collection[tuple[str, str]]
+    fallback: str
+    agents: dict[Path, RestoredAgent]
+    """Each agent's journal written so far."""
+
+    lost: list[str]
+    """Each running agent left out so far, by label."""
+
+    switched: list[str]
+    """Each agent restored so far whose model moved off a provider this host lacks."""
+
+
 def _restored(
     session_id: UUID,
     parts: Sequence[PartBody],
     *,
-    client: PartReader,
+    client: AgentReader,
     lossy: bool,
     folder: Path,
     offered: Collection[str],
     keyed: Collection[tuple[str, str]],
     fallback: str,
 ) -> JournalChoice:
-    """Write a new journal holding every stored part's records."""
+    """Write a new journal holding every stored part's records, and its agents'."""
+    restore = _Restore(
+        client=client,
+        lossy=lossy,
+        offered=offered,
+        keyed=keyed,
+        fallback=fallback,
+        agents={},
+        lost=[],
+        switched=[],
+    )
+    path, unoffered = _written(session_id, parts, folder=folder, restore=restore)
+    # Counted as stored, so the host's model goes up in no part: a later restore on a
+    # host that holds the session's own sign-in resumes on the model it stood.
+    return JournalChoice(
+        path=path,
+        part=f"{path.parent.name}.jsonl",
+        start=_lines(path),
+        restored=True,
+        unoffered=unoffered,
+        agents=restore.agents,
+        lost=tuple(restore.lost),
+        switched=tuple(restore.switched),
+    )
+
+
+# Each part replays as it was captured, in order, into one journal, in a folder named
+# first so that its agents' journals are written in it before it: the journal goes on
+# where the last left off, naming them there.
+def _written(
+    session_id: UUID,
+    parts: Sequence[PartBody],
+    *,
+    folder: Path,
+    restore: _Restore,
+) -> tuple[Path, str]:
+    """Write a session's journal and its running agents'; return it and whose model moved."""
     # Any CLI's part resumes: its records are sagent's. A formatless part holds a
     # capture's notes, never a conversation (``ManifestBody.format``).
     native = [part for part in parts if part.format]
@@ -171,29 +284,166 @@ def _restored(
     records: list[SessionRecord] = []
     sealed: list[str | None] = []
     for part in sorted(native, key=lambda each: each.part):
-        read, seals = _captured(client, session_id, part, lossy=lossy)
-        for record, seal in zip(read, seals, strict=True):
-            if not (
-                isinstance(record, UncategorizedRecord)
-                and record.kind in _STANDING_CHILDREN
-            ):
-                records.append(record)
-                sealed.append(seal)
+        read, seals = _captured(restore.client, session_id, part, lossy=restore.lossy)
+        records.extend(read)
+        sealed.extend(seals)
+    name = uuid4().hex
+    moved = _agents_written(session_id, records, into=folder / name, restore=restore)
+    kept = [
+        (named, seal)
+        for record, seal in zip(records, sealed, strict=True)
+        if (named := _renamed(record, moved)) is not None
+    ]
+    records = [record for record, _ in kept]
     unoffered = (
-        _offered_model(records, offered=offered, keyed=keyed, fallback=fallback)
-        if offered
+        _offered_model(
+            records,
+            offered=restore.offered,
+            keyed=restore.keyed,
+            fallback=restore.fallback,
+        )
+        if restore.offered
         else ""
     )
-    path = materialize(records, sealed=sealed, folder=folder)
-    # Counted as stored, so the host's model goes up in no part: a later restore on a
-    # host that holds the session's own sign-in resumes on the model it stood.
-    return JournalChoice(
-        path=path,
-        part=f"{path.parent.name}.jsonl",
-        start=_lines(path),
-        restored=True,
-        unoffered=unoffered,
+    path = materialize(
+        records,
+        sealed=[seal for _, seal in kept],
+        folder=folder,
+        name=name,
     )
+    return path, unoffered
+
+
+# The agents still running are those sagent would start again: the records in force at
+# the journal's end, as it reads them. One agent's records repeat at each window's
+# start, all naming the same journal.
+def _agents_written(
+    session_id: UUID,
+    records: Sequence[SessionRecord],
+    *,
+    into: Path,
+    restore: _Restore,
+) -> dict[str, Path]:
+    """Restore each running agent's journal in ``into``; return each one's old and new."""
+    standing: dict[str, UncategorizedRecord] = {}
+    for record in records:
+        apply_standing(standing, record)
+    running = {
+        journal: from_plain(record.payload.get("label"), str, default="an agent")
+        for record in standing.values()
+        if record.kind in _STANDING_CHILDREN
+        and isinstance(journal := record.payload.get("journal"), str)
+    }
+    if not running:
+        return {}
+    try:
+        spawned = _spawned(restore.client, session_id)
+    except (ClientError, ReadError) as e:
+        logger.warning(
+            "could not list the agents of session %s: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
+            session_id,
+            e,
+        )
+        restore.lost.extend(running.values())
+        return {}
+    moved: dict[str, Path] = {}
+    for journal, label in running.items():
+        agent, cli_session_id = spawned.get(f"{Path(journal).parent.name}.jsonl", _NONE)
+        if agent is None or cli_session_id is None:
+            logger.warning(
+                "no stored session of agent %r to go on in",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
+                label,
+            )
+            restore.lost.append(label)
+            continue
+        try:
+            path, unoffered = _written(
+                agent,
+                restore.client.read_session_parts(agent),
+                folder=into,
+                restore=restore,
+            )
+        except (
+            ClientError,
+            CiphertextDroppedError,
+            LossyConversionError,
+            NotResumableError,
+            ReadError,
+        ) as e:
+            logger.warning(
+                "not restoring agent %r: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
+                label,
+                e,
+            )
+            restore.lost.append(label)
+            continue
+        if unoffered:
+            restore.switched.append(label)
+        moved[journal] = path
+        restore.agents[path] = RestoredAgent(
+            session=agent,
+            cli_session_id=cli_session_id,
+            start=_lines(path),
+        )
+    return moved
+
+
+def _renamed(record: SessionRecord, moved: Mapping[str, Path]) -> SessionRecord | None:
+    """Return ``record`` naming its agent's restored journal; ``None`` for one not restored."""
+    if not (
+        isinstance(record, UncategorizedRecord) and record.kind in _STANDING_CHILDREN
+    ):
+        return record
+    journal = moved.get(from_plain(record.payload.get("journal"), str, default=""))
+    if journal is None:
+        return None
+    return UncategorizedRecord(
+        kind=record.kind,
+        payload=immutable({**record.payload, "journal": str(journal)}),
+    )
+
+
+class _Link(TypedDict):
+    """What of a link to a row ``/api/web/get`` lists a restore reads."""
+
+    id: str
+    kind: str
+    cli_session_id: NotRequired[str | None]
+    """A session's; the server lists it for a session alone."""
+
+
+_NONE: Final = (None, None)
+"""What a restore knows of a session it did not find."""
+
+
+class _Below(TypedDict, total=False):
+    """The rows linked to a session, by the link's kind."""
+
+    produced_by: list[_Link]
+
+
+class _Row(TypedDict):
+    """What of a session's row ``/api/web/get`` answers a restore reads."""
+
+    backlinks: _Below
+
+
+# A spawned session hangs below its spawner ``produced_by`` it; a fork's copy of an agent
+# below the fork's. Its parts keep the names they were sent under.
+def _spawned(
+    client: AgentReader,
+    session_id: UUID,
+) -> dict[str, tuple[UUID, str | None]]:
+    """Return each part name of the sessions spawned below ``session_id``: whose, and its id."""
+    row = from_plain(client.get(f"/api/web/get/{session_id}"), _Row)
+    found: dict[str, tuple[UUID, str | None]] = {}
+    for link in row["backlinks"].get("produced_by", []):
+        if link["kind"] != "AgentSession":
+            continue
+        below = UUID(link["id"])
+        for part in client.read_session_parts(below):
+            found.setdefault(part.name, (below, link.get("cli_session_id")))
+    return found
 
 
 class _Stood(TypedDict):

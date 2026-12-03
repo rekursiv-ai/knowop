@@ -14,6 +14,7 @@ from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn, Self, cast, override
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import asyncio
@@ -127,7 +128,7 @@ import pytest
 
 from knowop.agent import placement, resume
 from knowop.agent.errors import NotResumableError
-from knowop.agent.resume import JournalChoice
+from knowop.agent.resume import JournalChoice, RestoredAgent
 from knowop.agent.truncate import NOTE
 from knowop.connect.session_serving import SERVE_COMMAND
 from knowop.lib.testing.import_graph import Counted, import_graph
@@ -1622,6 +1623,119 @@ async def test_a_remote_agent_resumes_on_what_its_providers_offer_and_says_so(
     assert events.index("ModelResponseStarted") > (
         events.index("told") if switched else -1
     )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_a_restore_could_not_bring_back_is_told_to_chat(
+    opened: _Opened,
+) -> None:
+    """Its tab still reads; Chat hears it cannot be messaged here."""
+    opened.replies = [reply("hi")]
+    stood = [
+        UncategorizedRecord(
+            kind="persistent_agent",
+            payload=immutable(
+                {
+                    "label": label,
+                    "journal": f"/elsewhere/a/{label}/session.jsonl",
+                    "standing": f"agent:{label}",
+                },
+            ),
+        )
+        for label in ("helper", "reviewer")
+    ]
+    lines = b"".join(
+        record_line(r) for r in (AssistantMessage(content="earlier"), *stood)
+    ).decode()
+    server = _OneSession(
+        version=1,
+        parts=[PartBody(part=0, name="a.jsonl", format="sagent", records=3)],
+        stored=[
+            record_body(r, idx=idx)
+            for idx, r in enumerate(normalize(io.StringIO(lines)))
+        ],
+        # No session below it holds the agent's journal.
+        session_row={
+            "self": {"kind": "AgentSession", "account": "bea@example.com"},
+            "edges": {},
+            "backlinks": {"produced_by": []},
+        },
+    )
+
+    async with _relayed() as relay, _serving(relay, server=server) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        _ = await relay.send("UserMessage", _line("hi"))
+        _ = await relay.seen(_is("event", event="ModelResponseCompleted"))
+        told = [each for each in relay.every(_is("event")) if _tells_user(each)]
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert [each["payload"] for each in told] == [
+        event_payload(
+            AgentMessage(
+                sender="KnowOp",
+                recipient="user",
+                content="Couldn't resume helper, reviewer here."
+                " Their tabs are read-only.",
+            ),
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True], ids=["own host", "remote"])
+async def test_chat_hears_of_one_agent_left_out_and_each_whose_provider_switched(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    remote: bool,
+) -> None:
+    """A model an agent stood on that the host lacks moves, as the chat's does.
+
+    The agents brought back go on in their own sessions, through the publisher.
+    """
+    opened.replies = [reply("hi")]
+    folder = uuid4()
+    journal = tmp_path / str(_SESSION) / str(folder) / "session.jsonl"
+    journal.parent.mkdir(parents=True)
+    restored = {
+        journal.parent / uuid4().hex / "session.jsonl": RestoredAgent(
+            session=uuid4(),
+            cli_session_id="d0a2/ded6",
+            start=3,
+        ),
+    }
+    choice = JournalChoice(
+        path=journal,
+        part=f"{folder}.jsonl",
+        start=0,
+        restored=True,
+        agents=restored,
+        lost=("reviewer",),
+        switched=("helper", "scout"),
+    )
+    monkeypatch.setattr(main_module, "_journal", partial(_chosen, choice))
+    made = Mock(wraps=Publisher)
+    monkeypatch.setattr(main_module, "Publisher", made)
+
+    async with _relayed() as relay, _serving(relay, remote=remote) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        _ = await relay.send("UserMessage", _line("hi"))
+        _ = await relay.seen(_is("event", event="ModelResponseCompleted"))
+        told = [each for each in relay.every(_is("event")) if _tells_user(each)]
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert [each.kwargs["agents"] for each in made.call_args_list] == [restored]
+    why = "KnowOp's cloud cannot sign in to" if remote else f"{_HOST} does not offer"
+    assert [each["payload"] for each in told] == [
+        event_payload(AgentMessage(sender="KnowOp", recipient="user", content=said))
+        for said in (
+            "Couldn't resume reviewer here. Its tab is read-only.",
+            f"These agents switched provider because {why} theirs: helper, scout.",
+        )
+    ]
 
 
 def _tells_user(frame: dict[str, object]) -> bool:
