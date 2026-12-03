@@ -12,8 +12,15 @@ scoring, and Trackinizer's records.
   start.
   Sends once, waits up to 150 seconds; never retry an uncertain start.
 - `host.pause`: pause KnowHost `name`; charging stops.
-- `host.resume`: wake KnowHost `name`; says when memory was lost. Resume
-  a paused host before using it through RemoteTool.
+- `host.resume`: wake KnowHost `name`; says when memory was lost.
+
+No usable shell host in `RemoteTool`? Call `host.list` before offering a fix.
+If there is a paused KnowHost, offer to resume it; billing resumes too. If
+there is none and the server rents KnowHosts, offer to start one. Read
+`usage.today` and get approval before starting or resuming a billed host.
+The person can also connect a computer from Hosts. Hosted Chat does not get an
+automatic workspace shell. After a host connects, starts, or resumes, run `pwd`
+through `RemoteTool` on that host before saying its shell is ready.
 
 ## Usage
 
