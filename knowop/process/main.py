@@ -971,8 +971,11 @@ async def _live(
         part=choice.part,
         start=choice.start,
         send=socket.send,
+        agents=choice.agents,
     )
     o.agent.runtime.observers.append(publisher)
+    if choice.lost:
+        publisher.to_user("KnowOp", _lost_notice(choice.lost))
     # A message to the person, not a note: Chat bands it amber, where a note is grey.
     if choice.unoffered:
         publisher.to_user(
@@ -984,6 +987,11 @@ async def _live(
                 host=host,
                 remote=remote,
             ),
+        )
+    if choice.switched:
+        publisher.to_user(
+            "KnowOp",
+            _agents_switched_notice(choice.switched, host=host, remote=remote),
         )
     # After the publisher listens: the save each answer asks for uploads it at once,
     # where before it would wait for the person's next turn.
@@ -1101,6 +1109,21 @@ def _switched_notice(was: str, *, to: str, model: str, host: str, remote: bool) 
     return (
         f"Your provider {was} was switched to {to} because {host} does not offer"
         f" {was}. This chat now runs on {model}."
+    )
+
+
+def _lost_notice(lost: Sequence[str]) -> str:
+    """Return the Chat notice when a restore could not bring back the agents ``lost``."""
+    if len(lost) == 1:
+        return f"Couldn't resume {lost[0]} here. Its tab is read-only."
+    return f"Couldn't resume {', '.join(lost)} here. Their tabs are read-only."
+
+
+def _agents_switched_notice(switched: Sequence[str], *, host: str, remote: bool) -> str:
+    """Return the Chat notice when a restore moved the models of the agents ``switched``."""
+    why = "KnowOp's cloud cannot sign in to" if remote else f"{host} does not offer"
+    return (
+        f"These agents switched provider because {why} theirs: {', '.join(switched)}."
     )
 
 

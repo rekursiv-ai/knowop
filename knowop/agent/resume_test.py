@@ -6,9 +6,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 from uuid import UUID, uuid4
 
+import logging
 import re
 
 from trackinizer.client.conversation import read_part
+from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import state_dir
 from trackinizer.sagent.journal.jsonl import record_line
 from trackinizer.sagent.journal.types import (
@@ -28,13 +30,13 @@ from trackinizer.sagent.journal.types import (
 from trackinizer.sagent.scripts.convert_session import sagent
 from trackinizer.types.session_records import SessionRecordRow
 from trackinizer.wire.wire_session_ir import PartBody, RecordBody
-from treekle import immutable
+from treekle import PlainTree, immutable
 
 import pytest
 
 from knowop.agent import resume
 from knowop.agent.errors import LossyConversionError, NotResumableError
-from knowop.agent.resume import JournalChoice, session_journal
+from knowop.agent.resume import JournalChoice, RestoredAgent, session_journal
 from knowop.agent.truncate import NOTE
 
 
@@ -43,7 +45,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from trackinizer.client.conversation import PartReader
-    from treekle import PlainTree
 
 
 _SESSION_ID: Final = UUID(int=42)
@@ -90,6 +91,69 @@ class _Stored:
             )
             for idx, record in enumerate(self.parts[part][2])
         ]
+
+    def get(self, path: str, *, timeout: float | None = None) -> PlainTree:
+        del timeout
+        raise AssertionError(f"a session with no running agent reads no row: {path}")
+
+
+@dataclass(slots=True, kw_only=True)
+class _Tree:
+    """Sessions as the server stores them, each with the sessions spawned below it."""
+
+    sessions: dict[UUID, _Stored]
+    below: dict[UUID, list[UUID]] = field(default_factory=dict[UUID, list[UUID]])
+    """The sessions linked ``produced_by`` each, an agent's or a fork's."""
+
+    refused: bool = False
+    """Whether a read of a session's row is refused."""
+
+    rows: list[UUID] = field(default_factory=list[UUID])
+    """Each session whose row was read."""
+
+    unnamed: frozenset[UUID] = frozenset()
+    """The sessions whose ``cli_session_id`` is unset, as a copy made before copies
+    kept it."""
+
+    def read_session_parts(self, session_id: UUID) -> list[PartBody]:
+        return self.sessions[session_id].listed()
+
+    def read_session_records(
+        self,
+        session_id: UUID,
+        *,
+        part: int = 0,
+        plaintext_only: bool = False,
+    ) -> list[RecordBody]:
+        return self.sessions[session_id].read_session_records(
+            session_id,
+            part=part,
+            plaintext_only=plaintext_only,
+        )
+
+    def get(self, path: str, *, timeout: float | None = None) -> PlainTree:
+        assert timeout is None
+        session = UUID(path.removeprefix("/api/web/get/"))
+        self.rows.append(session)
+        if self.refused:
+            raise ClientError("GET -> 503", status_code=503)
+        if session not in self.below:
+            # The server lists no link of a kind nothing made.
+            return {"self": {"id": str(session)}, "backlinks": dict[str, PlainTree]()}
+        # First, a row of another kind made from it: no session of an agent's.
+        links: list[PlainTree] = [
+            {"id": str(uuid4()), "kind": "Issue", "note": None},
+            *(
+                {
+                    "id": str(each),
+                    "kind": "AgentSession",
+                    "note": "agent",
+                    "cli_session_id": None if each in self.unnamed else _cli(each),
+                }
+                for each in self.below[session]
+            ),
+        ]
+        return {"self": {"id": str(session)}, "backlinks": {"produced_by": links}}
 
 
 def _journal_here(folder: str, *records: SessionRecord) -> Path:
@@ -353,6 +417,326 @@ class TestTheJournalAProcessWrites:
             state="done",
             result=BashResult(command=("ls",)),
         )
+
+
+def _running(kind: str, label: str, journal: str) -> UncategorizedRecord:
+    """Return the record sagent stands an agent's restart on, in its spawner's journal."""
+    key = f"agent:{label}" if kind == "persistent_agent" else f"watcher:{label}"
+    return UncategorizedRecord(
+        kind=kind,
+        payload=immutable({"label": label, "journal": journal, "standing": key}),
+    )
+
+
+def _warned(caplog: pytest.LogCaptureFixture) -> list[tuple[object, ...]]:
+    """Return what each warning names: each agent or session, and each error's type."""
+    return [
+        tuple(
+            each if isinstance(each, str | UUID) else type(each)
+            for each in record.args or ()
+        )
+        for record in caplog.records
+    ]
+
+
+def _cli(session: UUID) -> str:
+    """Return the ``cli_session_id`` ``_Tree`` lists a session under."""
+    return f"root/{session}"
+
+
+def _elsewhere(*folders: str) -> str:
+    """Return an agent's journal on the host that wrote it, by its folders."""
+    return "/".join(["/elsewhere", *folders, "session.jsonl"])
+
+
+def _restore(tree: _Tree, *, offered: tuple[str, ...] = ()) -> JournalChoice:
+    """Restore ``_SESSION_ID`` from ``tree`` on a host that holds none of it."""
+    return session_journal(
+        _SESSION_ID,
+        tree.read_session_parts(_SESSION_ID),
+        client=tree,
+        lossy=False,
+        offered=frozenset(offered),
+    )
+
+
+class TestARestoreBringsBackTheSessionsAgents:
+    """Each agent still running comes back from its own stored session, or is named."""
+
+    @pytest.mark.parametrize("kind", ["persistent_agent", "watcher"])
+    def test_a_running_agent_comes_back_from_its_session_in_the_new_journals_folder(
+        self,
+        kind: str,
+    ) -> None:
+        """Found by its journal's folder, whichever session below it holds that part."""
+        folder = str(uuid4())
+        stood = _running(kind, "helper", _elsewhere(uuid4().hex, folder))
+        agent, fork = uuid4(), uuid4()
+        said: list[SessionRecord] = [
+            UserMessage(content="ping"),
+            AssistantMessage(content="pong"),
+        ]
+        tree = _Tree(
+            sessions={
+                # Stood again at a window's start: one agent all the same.
+                _SESSION_ID: _Stored(
+                    parts={
+                        0: (f"{uuid4().hex}.jsonl", "sagent", [stood, *_SAID, stood]),
+                    },
+                ),
+                fork: _Stored(parts={0: (f"{uuid4().hex}.jsonl", "sagent", [])}),
+                agent: _Stored(parts={0: (f"{folder}.jsonl", "sagent", said)}),
+            },
+            below={_SESSION_ID: [fork, agent]},
+        )
+
+        choice = _restore(tree)
+
+        [(path, restored)] = choice.agents.items()
+        assert path.parent.parent == choice.path.parent
+        assert restored == RestoredAgent(
+            session=agent,
+            cli_session_id=_cli(agent),
+            start=2,
+        )
+        assert _journal_lines(path) == said
+        named = _running(kind, "helper", str(path))
+        assert _journal_lines(choice.path) == [named, *_SAID, named]
+        assert (choice.lost, choice.switched, tree.rows) == ((), (), [_SESSION_ID])
+
+    def test_an_agent_s_own_running_agent_comes_back_in_its_folder(self) -> None:
+        root, kid, grandkid = uuid4().hex, str(uuid4()), str(uuid4())
+        kid_id, grandkid_id = uuid4(), uuid4()
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: _Stored(
+                    parts={
+                        0: (
+                            f"{root}.jsonl",
+                            "sagent",
+                            [
+                                _running(
+                                    "persistent_agent",
+                                    "kid",
+                                    _elsewhere(root, kid),
+                                ),
+                            ],
+                        ),
+                    },
+                ),
+                kid_id: _Stored(
+                    parts={
+                        0: (
+                            f"{kid}.jsonl",
+                            "sagent",
+                            [
+                                _SAID[0],
+                                _running(
+                                    "persistent_agent",
+                                    "grandkid",
+                                    _elsewhere(root, kid, grandkid),
+                                ),
+                            ],
+                        ),
+                    },
+                ),
+                grandkid_id: _Stored(
+                    parts={0: (f"{grandkid}.jsonl", "sagent", [_SAID[1]])},
+                ),
+            },
+            below={_SESSION_ID: [kid_id], kid_id: [grandkid_id]},
+        )
+
+        choice = _restore(tree)
+
+        at = {restored.session: path for path, restored in choice.agents.items()}
+        assert at[kid_id].parent.parent == choice.path.parent
+        assert at[grandkid_id].parent.parent == at[kid_id].parent
+        assert _journal_lines(choice.path) == [
+            _running("persistent_agent", "kid", str(at[kid_id])),
+        ]
+        assert _journal_lines(at[kid_id]) == [
+            _SAID[0],
+            _running("persistent_agent", "grandkid", str(at[grandkid_id])),
+        ]
+        assert _journal_lines(at[grandkid_id]) == [_SAID[1]]
+        assert tree.rows == [_SESSION_ID, kid_id]
+
+    @pytest.mark.parametrize(
+        "case",
+        ["no-session", "no-label", "no-conversation", "no-id"],
+    )
+    def test_an_agent_that_cannot_come_back_is_named_and_the_next_comes_back(
+        self,
+        case: str,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        root, folder, agent = uuid4().hex, str(uuid4()), uuid4()
+        kept, watcher = str(uuid4()), uuid4()
+        stood = _running("persistent_agent", "helper", _elsewhere(root, folder))
+        if case == "no-label":
+            stood = UncategorizedRecord(
+                kind=stood.kind,
+                payload=immutable(
+                    {k: v for k, v in stood.payload.items() if k != "label"},
+                ),
+            )
+        sessions = {
+            # The one that cannot come back first: the one after it is still restored.
+            _SESSION_ID: _Stored(
+                parts={
+                    0: (
+                        f"{root}.jsonl",
+                        "sagent",
+                        [
+                            *_SAID,
+                            stood,
+                            _running("watcher", "w", _elsewhere(root, kept)),
+                        ],
+                    ),
+                },
+            ),
+            watcher: _Stored(parts={0: (f"{kept}.jsonl", "sagent", [_SAID[1]])}),
+        }
+        below: dict[UUID, list[UUID]] = {_SESSION_ID: [watcher]}
+        if case == "no-conversation":
+            notes: list[SessionRecord] = [SystemMessage(content="/effort high")]
+            sessions[agent] = _Stored(parts={0: (f"{folder}.jsonl", "", notes)})
+            below[_SESSION_ID].append(agent)
+        elif case == "no-id":
+            # Its records restore, but no start could re-open its session to go on in.
+            sessions[agent] = _Stored(parts={0: (f"{folder}.jsonl", "sagent", [])})
+            below[_SESSION_ID].append(agent)
+        tree = _Tree(
+            sessions=sessions,
+            below=below,
+            unnamed=frozenset({agent}) if case == "no-id" else frozenset(),
+        )
+
+        with caplog.at_level(logging.WARNING, logger=resume.__name__):
+            choice = _restore(tree)
+
+        [(path, restored)] = choice.agents.items()
+        assert restored.session == watcher
+        assert _journal_lines(choice.path) == [
+            *_SAID,
+            _running("watcher", "w", str(path)),
+        ]
+        named = "an agent" if case == "no-label" else "helper"
+        assert choice.lost == (named,)
+        assert _warned(caplog) == [
+            (named, NotResumableError) if case == "no-conversation" else (named,),
+        ]
+
+    def test_with_no_list_of_its_agents_each_running_one_is_named(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        stood = [
+            _running(kind, label, _elsewhere(uuid4().hex, str(uuid4())))
+            for kind, label in (("persistent_agent", "helper"), ("watcher", "w"))
+        ]
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: _Stored(
+                    parts={0: (f"{uuid4().hex}.jsonl", "sagent", [*_SAID, *stood])},
+                ),
+            },
+            refused=True,
+        )
+
+        with caplog.at_level(logging.WARNING, logger=resume.__name__):
+            choice = _restore(tree)
+
+        assert (_journal_lines(choice.path), choice.agents, choice.lost) == (
+            list(_SAID),
+            {},
+            ("helper", "w"),
+        )
+        assert _warned(caplog) == [(_SESSION_ID, ClientError)]
+
+    def test_a_running_agent_with_nothing_spawned_below_is_named(self) -> None:
+        stood = _running("persistent_agent", "helper", _elsewhere(uuid4().hex, "kid"))
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: _Stored(
+                    parts={0: (f"{uuid4().hex}.jsonl", "sagent", [*_SAID, stood])},
+                ),
+            },
+        )
+
+        choice = _restore(tree)
+
+        assert (choice.agents, choice.lost, tree.rows) == (
+            {},
+            ("helper",),
+            [_SESSION_ID],
+        )
+
+    def test_a_stopped_agent_stays_stopped_and_no_row_is_read(self) -> None:
+        stood = _running("persistent_agent", "helper", _elsewhere(uuid4().hex, "kid"))
+        withdrawn = UncategorizedRecord(
+            kind="withdrawn",
+            payload=immutable({"standing": "agent:helper"}),
+        )
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: _Stored(
+                    parts={
+                        0: (
+                            f"{uuid4().hex}.jsonl",
+                            "sagent",
+                            [stood, *_SAID, withdrawn],
+                        ),
+                    },
+                ),
+            },
+        )
+
+        choice = _restore(tree)
+
+        assert (_journal_lines(choice.path), choice.agents, choice.lost) == (
+            [*_SAID, withdrawn],
+            {},
+            (),
+        )
+        assert tree.rows == []
+
+    def test_an_agent_s_model_the_host_lacks_is_stood_on_one_it_offers(self) -> None:
+        folder, agent = str(uuid4()), uuid4()
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: _Stored(
+                    parts={
+                        0: (
+                            f"{uuid4().hex}.jsonl",
+                            "sagent",
+                            [
+                                _model(_SOL),
+                                _running(
+                                    "persistent_agent",
+                                    "helper",
+                                    _elsewhere(uuid4().hex, folder),
+                                ),
+                            ],
+                        ),
+                    },
+                ),
+                agent: _Stored(
+                    parts={0: (f"{folder}.jsonl", "sagent", [_model(_PLAN)])},
+                ),
+            },
+            below={_SESSION_ID: [agent]},
+        )
+
+        choice = _restore(tree, offered=("openai",))
+
+        [path] = choice.agents
+        assert [_stood(r) for r in _journal_lines(path)] == [
+            {"model": "openai/sol-6.2", "cache": [], "standing": "model"},
+        ]
+        # The root's own model stood where it was; the helper's switch is told by name.
+        assert (choice.unoffered, choice.switched) == ("", ("helper",))
 
 
 _PLAN: Final = "work@anthropic-sub/opus-5.5+fullcontext+highthink"

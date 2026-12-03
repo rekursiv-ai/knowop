@@ -41,6 +41,7 @@ def materialize(
     *,
     sealed: Sequence[str | None],
     folder: Path,
+    name: str = "",
 ) -> Path:
     """Write ``records`` as a new sagent journal under ``folder``; return its path.
 
@@ -49,6 +50,8 @@ def materialize(
       sealed: Each record's ciphertext, positionally aligned with ``records``
         (``None`` where a record has none).
       folder: Where the journal's own folder is made: the session's journals folder.
+      name: The journal's folder, a fresh uuid's hex that the caller minted to write
+        its agents' journals in first; ``""`` mints one.
 
     Returns:
       path: The journal, ``<folder>/<hex>/session.jsonl``.
@@ -56,6 +59,7 @@ def materialize(
     Raises:
       CiphertextDroppedError: A ``Thinking`` record needs sealed bytes that are
         not present.
+      FileExistsError: The folder already holds a journal.
 
     """
     # Whole before anything is written: a partly written journal left on disk would be
@@ -65,10 +69,12 @@ def materialize(
         [each for each in _spliced(records, sealed) if _writable(each)],
         journal,
     )
-    path = folder / uuid4().hex / "session.jsonl"
-    # Private, as sagent keeps its own sessions: what was said is its owner's alone.
-    path.parent.mkdir(parents=True, mode=0o700)
-    _ = path.write_bytes(journal.getvalue().encode())
+    path = folder / (name or uuid4().hex) / "session.jsonl"
+    # Private, as sagent keeps its own sessions: what was said is its owner's alone. The
+    # folder may hold the agents' journals already, never a journal of its own.
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with path.open("xb") as written:
+        _ = written.write(journal.getvalue().encode())
     return path
 
 

@@ -14,8 +14,10 @@ Each child an agent spawns, a watcher among them, journals in a folder of its
 spawner's (``child_journal``). Its journal goes up from its own ``SessionSaveDue`` to a
 session of its own, started at its first save ``spawned_by`` its spawner's session,
 its label the link's note, named by its folders from the root's down
-(``projects.session_id``), as ``knowop upload`` names it. A refused child is let go;
-the root's session goes on.
+(``projects.session_id``), as ``knowop upload`` names it. A child whose journal a
+restore wrote (``resume.RestoredAgent``) goes on in the session it was restored from,
+named by that session's ``cli_session_id``. A refused child is let go; the root's
+session goes on.
 
 ::
 
@@ -89,7 +91,7 @@ from knowop.process.codec import event_payload
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable, Iterable, Mapping
     from pathlib import Path
 
     from sagent.agent.team import Team
@@ -100,6 +102,8 @@ if TYPE_CHECKING:
     from trackinizer.runs.redact import Redactor
     from trackinizer.wire.json_types import JSON
     from trackinizer.wire.wire_session_ir import RecordBody
+
+    from knowop.agent.resume import RestoredAgent
 
 
 __all__ = ["MAX_EVENT_BYTES", "Publisher"]
@@ -131,6 +135,7 @@ class Publisher:
       part: The part's name, ``<folder>.jsonl``, the folder a uuid's hex.
       start: The journal's first position not yet stored.
       send: Sends one line up; it never blocks.
+      agents: Each agent's journal a restore wrote, and the session it goes on in.
 
     """
 
@@ -144,10 +149,12 @@ class Publisher:
         part: str,
         start: int,
         send: Callable[[EventLine | StateLine | SettingsLine], None],
+        agents: Mapping[Path, RestoredAgent] | None = None,
     ) -> None:
         self._agent = agent
         self._team = team
         self._session_id = session_id
+        self._restored: Mapping[Path, RestoredAgent] = agents or {}
         self._send = send
         self._status = Status(agent.runtime, spend=agent.spend_usd)
         self._commands: Commands | None = None
@@ -447,15 +454,30 @@ class Publisher:
             journal,
             label=label,
             spawned_by=spawned_by,
+            restored=self._restored.get(journal),
         )
         # Read once the loop turns, by when its journal holds the part: the team names
         # its session then, not at its next event.
         self._read_soon()
         return part
 
-    def _started(self, journal: Path, *, label: str, spawned_by: UUID) -> _Part:
+    # A restored child's folder is new, so its name would start a session of its own: it
+    # re-opens the session it goes on in by that session's id instead, and its part goes
+    # up from after the records the restore wrote, which that session holds already.
+    def _started(
+        self,
+        journal: Path,
+        *,
+        label: str,
+        spawned_by: UUID,
+        restored: RestoredAgent | None = None,
+    ) -> _Part:
         """Start the child's session, or re-open it; return where its upload begins."""
-        cli_session_id = projects.session_id(journal)
+        cli_session_id = (
+            projects.session_id(journal)
+            if restored is None
+            else restored.cli_session_id
+        )
         opened = self._client.session_start(
             SessionStart(
                 cli="sagent",
@@ -475,7 +497,11 @@ class Publisher:
             ),
             0,
         )
-        return _Part(session_id=opened.id, name=name, start=stored)
+        return _Part(
+            session_id=opened.id,
+            name=name,
+            start=stored if restored is None else max(stored, restored.start),
+        )
 
     def _let_go(self, label: str, error: ClientError | _NoSpawnerError) -> bool:
         """Stop uploading ``label``'s journal on an answer no retry changes."""

@@ -65,6 +65,7 @@ from treekle import PlainTree
 
 import pytest
 
+from knowop.agent.resume import RestoredAgent
 from knowop.process import publisher as publisher_module
 from knowop.process.codec import event_payload
 from knowop.process.publisher import MAX_EVENT_BYTES, Publisher
@@ -609,6 +610,67 @@ async def test_what_a_resumed_child_wrote_before_the_publisher_goes_up_with_no_n
     assert appended
     _, stored = store.children[kid_session]
     assert [r.idx for r in stored] == list(range(written))
+
+
+@pytest.mark.asyncio
+async def test_a_restored_child_goes_on_in_its_own_session_after_what_it_holds(
+    tmp_path: Path,
+) -> None:
+    """Re-opened under the id it was restored from, its part up from ``start``."""
+    team = Team(catalog=ModelCatalog(factories={}))
+    journal = JsonlJournal(tmp_path / _FOLDER / "session.jsonl")
+    folder = uuid4().hex
+    kid_path = tmp_path / _FOLDER / folder / "session.jsonl"
+    kid_journal = JsonlJournal(kid_path)
+    agent = Agent(
+        model=ScriptedProvider(replies=[reply("noted")])["scripted"],
+        journal=journal,
+        tool_context=ToolContext(cwd=tmp_path),
+    )
+    kid = Agent(
+        model=ScriptedProvider(replies=[reply("pong")])["scripted"],
+        journal=kid_journal,
+        tool_context=ToolContext(cwd=tmp_path),
+    )
+    # The session it was restored from, as the store opens one named so.
+    cli = "d0a2/ded6"
+    copied = uuid5(NAMESPACE_URL, cli)
+    store = _Store()
+    store.children[copied] = (f"{folder}.jsonl", [])
+    async with journal, agent, team, kid_journal, kid:
+        _ = team.join(agent)
+        _ = team.join(kid, label="helper", parent="Agent")
+        _ = await kid.send("ping")
+        written = len(list(kid.session.history()))
+        publisher = Publisher(
+            agent,
+            team=team,
+            client=store,
+            session_id=_SESSION,
+            part=_PART,
+            start=0,
+            send=lambda _: None,
+            agents={
+                kid_path: RestoredAgent(session=copied, cli_session_id=cli, start=1),
+            },
+        )
+        try:
+            appended = await asyncio.to_thread(store.child_appended.wait, 1)
+        finally:
+            await publisher.aclose()
+
+    assert appended
+    assert store.starts == [
+        SessionStart(
+            cli="sagent",
+            cli_session_id=cli,
+            actor=f"sagent/{cli}",
+            spawned_by=_SESSION,
+            note="helper",
+        ),
+    ]
+    _, stored = store.children[copied]
+    assert [r.idx for r in stored] == list(range(1, written))
 
 
 @pytest.mark.asyncio
