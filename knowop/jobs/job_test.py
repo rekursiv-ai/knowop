@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast, override
 
 import hashlib
@@ -14,10 +15,10 @@ import subprocess
 import time
 
 from trackinizer.client.errors import ClientError
-from trackinizer.lib.userdirs import data_dir
+from trackinizer.lib.userdirs import data_dir, state_dir
 from trackinizer.trax.commands import TraxArgumentParser
 from trackinizer.trax.context import CWD, ERR_STREAM
-from trackinizer.wire.wire_job import GrantStatus, StartBody, SubmitBody
+from trackinizer.wire.wire_job import GrantStatus, JobView, StartBody, SubmitBody
 
 import pytest
 
@@ -37,11 +38,11 @@ from knowop.jobs.conftest import (
     snapshotted,
 )
 from knowop.jobs.job import JOB_WORD, Job, Rig, results_dir
-from knowop.jobs.job_ssh import SubprocessRunner, Tools
+from knowop.jobs.job_ssh import GateError, SubprocessRunner, Tools
 
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
     from pathlib import Path
 
     import argparse
@@ -937,7 +938,8 @@ def test_logs_ask_for_a_read_certificate_and_decode_the_stream_as_text(
     Job.run_logs(world.rig, 7, follow=False)
 
     assert capsys.readouterr().out == "é line\n"
-    assert world.server.calls[:2] == [
+    assert world.server.calls == [
+        ("job", 7),
         ("read_grant", (7, _PUBLIC)),
         ("grant_serial", (7, 9, 25)),
     ]
@@ -1038,6 +1040,7 @@ def test_results_download_into_the_default_directory_and_write_job_json(
     Job.run_results(world.rig, 7, to=None)
 
     saved = data_dir() / "rekursiv-ai" / "trax" / "job" / "trax.example" / "7"
+    assert sorted(each.name for each in saved.iterdir()) == ["job.json", "out"]
     assert (saved / "out" / "a.txt").read_bytes() == b"alpha"
     assert (saved / "out" / "d" / "b.bin").read_bytes() == b"beta"
     text = (saved / "job.json").read_text()
@@ -1143,6 +1146,227 @@ def test_a_server_url_without_a_host_has_no_results_directory() -> None:
         results_dir("trax.example", 7, None)
 
 
+# -- A read certificate kept between commands.
+
+
+def _granted(world: _Rig) -> int:
+    return [name for name, _ in world.server.calls].count("read_grant")
+
+
+def test_a_second_read_within_the_certificates_life_asks_for_no_new_one(
+    world: _Rig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.server.calls.clear()
+
+    Job.run_logs(world.rig, 7, follow=False)
+    Job.run_results(world.rig, 7, to=None)
+
+    assert capsys.readouterr().out.startswith("é line\né line\nresults: ")
+    # Each command asks the server once whether the job is still the caller's.
+    assert world.server.calls == [("job", 7), ("job", 7)]
+    assert [words[0] for words in world.node.words] == [
+        "logs",
+        "logs",
+        "manifest",
+        "download",
+    ]
+    assert world.node.keys == ["PRIVATE 1\n"] * 4
+    assert len(world.node.keygen_dirs) == 1
+    assert not world.node.keygen_dirs[0].exists()
+
+
+def test_a_state_folder_that_cannot_be_written_never_stops_a_read(
+    world: _Rig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = state_dir() / "rekursiv-ai" / "knowop"
+    folder.mkdir(parents=True)
+    folder.chmod(0o500)
+    try:
+        Job.run_logs(world.rig, 7, follow=False)
+    finally:
+        folder.chmod(0o700)
+
+    assert capsys.readouterr().out == "é line\n"
+    assert world.node.words == [["logs"]]
+    assert not (folder / "job-reads").exists()
+    Job.run_logs(world.rig, 7, follow=False)
+    Job.run_logs(world.rig, 7, follow=False)
+    assert capsys.readouterr().out == "é line\né line\n"
+    assert _granted(world) == 2
+
+
+@pytest.mark.parametrize(("later_sec", "granted"), [(3_299, 1), (3_300, 2)])
+def test_a_certificate_is_asked_for_again_five_minutes_before_it_expires(
+    world: _Rig,
+    later_sec: int,
+    granted: int,
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.time.now = later_sec
+
+    Job.run_logs(world.rig, 7, follow=False)
+
+    assert _granted(world) == granted
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    # Over http the server's directory is the same; the caller is not.
+    [("api_key", "key-ana"), ("base_url", "http://trax.example")],
+)
+def test_another_key_or_server_never_reads_with_the_kept_certificate(
+    world: _Rig,
+    field: str,
+    value: str,
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    setattr(world.server, field, value)
+
+    Job.run_logs(world.rig, 7, follow=False)
+
+    assert _granted(world) == 2
+    assert world.node.keys == ["PRIVATE 1\n", "PRIVATE 2\n"]
+
+
+def test_a_new_key_on_the_server_replaces_the_kept_certificate(world: _Rig) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.server.api_key = "key-ana"
+    Job.run_logs(world.rig, 7, follow=False)
+    world.server.api_key = "key-jan"
+
+    Job.run_logs(world.rig, 7, follow=False)
+
+    assert _granted(world) == 3
+    assert world.node.keys[-1] == "PRIVATE 3\n"
+
+
+class _Disowned(_Server):
+    """Refuses to show job 7 to this caller, with ``status``."""
+
+    def __init__(self, time: _Time, *, status: int) -> None:
+        super().__init__(time)
+        self.status = status
+
+    @override
+    def job_view(self, job_id: int) -> JobView:
+        self.calls.append(("job", job_id))
+        raise ClientError(f"GET /jobs/7 -> {self.status}", status_code=self.status)
+
+
+def _logs(rig: Rig) -> None:
+    Job.run_logs(rig, 7, follow=False)
+
+
+def _results(rig: Rig) -> None:
+    Job.run_results(rig, 7, to=None)
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+@pytest.mark.parametrize("verb", [_logs, _results], ids=["logs", "results"])
+def test_a_kept_certificate_is_dropped_unused_once_the_server_refuses_the_job(
+    world: _Rig,
+    status: int,
+    verb: Callable[[Rig], None],
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.node.keygen_dirs.clear()
+    world.server = _Disowned(world.time, status=status)
+
+    with pytest.raises(ClientError, match=f"-> {status}$"):
+        verb(world.rig)
+
+    assert world.node.words == [["logs"]]
+    assert world.node.keygen_dirs == []
+    assert world.server.calls == [("job", 7)]
+    reads = state_dir() / "rekursiv-ai" / "knowop" / "job-reads" / "trax.example"
+    assert list(reads.iterdir()) == []
+
+
+def test_a_kept_certificate_ssh_cannot_use_is_dropped_and_asked_for_once_more(
+    world: _Rig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    capsys.readouterr()
+    world.node.refused = 1
+
+    Job.run_logs(world.rig, 7, follow=False)
+
+    assert capsys.readouterr().out == "é line\n"
+    assert _granted(world) == 2
+    assert world.node.keys == ["PRIVATE 1\n", "PRIVATE 1\n", "PRIVATE 2\n"]
+    world.node.keys.clear()
+    Job.run_logs(world.rig, 7, follow=False)
+    assert world.node.keys == ["PRIVATE 2\n"]
+
+
+def test_a_kept_certificate_ssh_cannot_use_is_gone_even_when_no_new_one_is_granted(
+    world: _Rig,
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.node.refused = 1
+    world.server.read_grants = [GrantStatus(state="refused", reason="job gone")]
+
+    with pytest.raises(SystemExit):
+        Job.run_logs(world.rig, 7, follow=False)
+
+    reads = state_dir() / "rekursiv-ai" / "knowop" / "job-reads" / "trax.example"
+    assert list(reads.iterdir()) == []
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_new_certificate_ssh_cannot_use_is_not_asked_for_again(
+    world: _Rig,
+    *,
+    kept: bool,
+) -> None:
+    if kept:
+        Job.run_logs(world.rig, 7, follow=False)
+    world.node.refused = 2
+
+    with pytest.raises(GateError) as err:
+        Job.run_logs(world.rig, 7, follow=False)
+
+    assert err.value.exit_code == 255
+    assert _granted(world) == 1 + kept
+
+
+def test_a_kept_certificate_is_kept_once_the_node_has_answered(
+    world: _Rig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    capsys.readouterr()
+    world.node.log_exit = 255
+
+    with pytest.raises(GateError):
+        Job.run_logs(world.rig, 7, follow=False)
+
+    # The log reached the terminal once: a retry would print it again.
+    assert capsys.readouterr().out == "é line\n"
+    assert _granted(world) == 1
+    assert [
+        str(each.relative_to(state_dir())) for each in state_dir().rglob("*.json")
+    ] == ["rekursiv-ai/knowop/job-reads/trax.example/7.json"]
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_a_kept_certificate_the_gate_refuses_is_not_asked_for_again(
+    world: _Rig,
+    code: int,
+) -> None:
+    Job.run_logs(world.rig, 7, follow=False)
+    world.node.log_exit = code
+
+    with pytest.raises(GateError):
+        Job.run_logs(world.rig, 7, follow=False)
+
+    assert _granted(world) == 1
+
+
 # -- The real rig: found tools, or one plain error before any job exists.
 
 
@@ -1196,6 +1420,7 @@ def test_the_real_rig_runs_ssh_through_a_subprocess_runner(
     assert isinstance(rig.runner, SubprocessRunner)
     assert rig.sleep is time.sleep
     assert rig.clock is time.monotonic
+    assert abs(rig.now() - datetime.now(UTC)) < timedelta(minutes=1)
     assert rig.tools == Tools(ssh="/bin/ssh", ssh_keygen="/bin/ssh-keygen")
     assert rig.client is world.server
 

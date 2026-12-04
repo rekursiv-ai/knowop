@@ -49,6 +49,7 @@ import io
 import os
 import re
 import shlex
+import shutil
 import signal
 import sys
 import time
@@ -58,7 +59,7 @@ from trackinizer.client.client import Client, server_url
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import config_dir, state_dir
 from trackinizer.trax.client_cache import close_clients
-from trackinizer.trax.connection import connect, connect_flags
+from trackinizer.trax.connection import connect, connect_flags, server_dir
 from trackinizer.trax.context import OUT_STREAM
 from trackinizer.trax.grammar import parse_ref
 from trackinizer.trax.profile import Profile, del_profile, read_profile
@@ -825,6 +826,12 @@ def _log_out(name: str, *, every: bool, named: str) -> None:
     if pin.exists() and pin.read_text().strip() == profile_name:
         pin.unlink()
     del_profile(profile_name)
+    # The read certificates ``knowop job`` kept for this server's jobs go with the key
+    # that asked for them (``jobs/job_reads.py``).
+    shutil.rmtree(
+        state_dir() / "rekursiv-ai" / "knowop" / "job-reads" / server_dir(profile.url),
+        ignore_errors=True,
+    )
     _keep_logins([each for each, _ in _kept_logins()])
     revoked = "revoked its key" if caller is not None else "its key was revoked already"
     echo(f"logged out: {revoked}; deleted profile {profile_name}")

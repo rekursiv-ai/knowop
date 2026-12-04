@@ -911,6 +911,19 @@ def test_logout_revokes_this_logins_key_then_removes_its_profile(
     assert _knowop("status") == 1
 
 
+@pytest.mark.usefixtures("server")
+def test_logout_removes_the_read_certificates_kept_for_its_server_alone() -> None:
+    reads = state_dir() / "rekursiv-ai" / "knowop" / "job-reads"
+    for name in ("acme.knowop.ai", "other.example"):
+        (reads / name).mkdir(parents=True)
+        (reads / name / "7.json").write_text("{}")
+    assert _knowop("login", "acme") == 0
+
+    assert _knowop("logout") == 0
+
+    assert sorted(each.name for each in reads.iterdir()) == ["other.example"]
+
+
 def test_logout_logs_this_computers_host_out_and_its_key_goes_with_it(
     server: _Server,
     capsys: pytest.CaptureFixture[str],

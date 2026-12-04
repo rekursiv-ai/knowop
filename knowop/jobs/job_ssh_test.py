@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, override
 
+import contextlib
 import io
 import json
 import re
@@ -19,11 +20,13 @@ from trackinizer.wire.wire_job import Grant, NodeAddress
 import pytest
 
 from knowop.jobs import job_ssh
+from knowop.jobs.job_reads import Entry
 from knowop.jobs.job_ssh import (
     Gate,
     GateError,
     SubprocessRunner,
     Tools,
+    kept_key,
     one_time_key,
     require_tool,
 )
@@ -195,6 +198,58 @@ def test_a_failed_keygen_leaves_no_directory() -> None:
         _enter_a_key(_Failing())
 
     assert not made[0].exists()
+
+
+def test_a_kept_key_is_written_for_its_owner_alone_and_removed_on_exit() -> None:
+    entry = Entry(
+        identity="jan",
+        private_key="PRIVATE\n",
+        public_key=_PUBLIC,
+        grant=_grant(role="ro"),
+    )
+
+    with kept_key(entry) as key:
+        directory = key.directory
+        assert key.private.read_text() == "PRIVATE\n"
+        assert key.public_key == _PUBLIC
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        assert stat.S_IMODE(key.private.stat().st_mode) == 0o600
+
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "reply", "reached"),
+    [(255, b"", False), (255, b"x", True), (0, b"", True), (2, b"", True)],
+    ids=["refused", "cut off", "done", "gate said no"],
+)
+def test_a_gate_has_reached_the_node_once_ssh_prints_or_exits_otherwise(
+    tmp_path: Path,
+    code: int,
+    reply: bytes,
+    reached: bool,
+) -> None:
+    gate = _gate(_FakeRunner(code=code, reply=reply), tmp_path)
+    sink = io.BytesIO()
+
+    assert not gate.reached
+    with pytest.raises(GateError) if code else contextlib.nullcontext():
+        gate.logs(sink, follow=False)
+
+    assert gate.reached is reached
+    assert sink.getvalue() == reply
+
+
+def test_a_gate_that_reached_the_node_once_stays_reached(tmp_path: Path) -> None:
+    runner = _FakeRunner()
+    gate = _gate(runner, tmp_path)
+    _ = gate.bases()
+    runner.code = 255
+
+    with pytest.raises(GateError):
+        _ = gate.bases()
+
+    assert gate.reached
 
 
 def test_a_gate_writes_the_certificate_and_one_known_hosts_line(tmp_path: Path) -> None:

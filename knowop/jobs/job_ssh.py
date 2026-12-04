@@ -1,8 +1,10 @@
-"""Throwaway ssh keys, and the node's gate verbs over ssh.
+"""Ssh keys in a private directory per command, and the node's gate verbs over ssh.
 
-``knowop job`` holds no long-lived key. Each command makes an ed25519 key in a private
-temporary directory, has the server sign it for one job on one node, talks to the
-node's gate with the certificate, and deletes the directory when it ends.
+A command makes an ed25519 key in a private temporary directory, has the server sign
+it for one job on one node, talks to the node's gate with the certificate, and
+deletes the directory when it ends. A read key the server signed for an hour is kept
+between commands (:mod:`job_reads`); each command that uses it again writes it to a
+directory of its own the same way.
 
 Every ssh call is an argv list with the gate verb after ``--``; no shell string is
 built. A ``Runner`` runs argv lists, so tests drive the whole path without ssh.
@@ -13,7 +15,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Final, Protocol, Self
+from typing import IO, TYPE_CHECKING, Final, Protocol, Self, override
 
 import io
 import re
@@ -30,12 +32,17 @@ from trackinizer.wire.wire_job import (
     ed25519_public_key,
 )
 
+from knowop.lib.files.owner_only import write_private
+
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
+    from _typeshed import ReadableBuffer
     from pydantic import BaseModel
     from trackinizer.wire.wire_job import Grant, NodeAddress
+
+    from knowop.jobs.job_reads import Entry
 
 
 __all__ = [
@@ -45,6 +52,7 @@ __all__ = [
     "Runner",
     "SubprocessRunner",
     "Tools",
+    "kept_key",
     "one_time_key",
     "require_tool",
 ]
@@ -184,8 +192,7 @@ def one_time_key(runner: Runner, *, tools: Tools) -> Generator[OneTimeKey]:
       ClientError: ``ssh-keygen`` failed.
 
     """
-    directory = Path(tempfile.mkdtemp(prefix="knowop-job-"))
-    try:
+    with _key_directory() as directory:
         private = directory / "key"
         code = runner.run(
             [
@@ -205,8 +212,23 @@ def one_time_key(runner: Runner, *, tools: Tools) -> Generator[OneTimeKey]:
             raise ClientError(f"ssh-keygen failed (exit {code})")
         public = ed25519_public_key(private.with_suffix(".pub").read_text())
         yield OneTimeKey(directory=directory, public_key=public)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
+
+
+@contextmanager
+def kept_key(entry: Entry) -> Generator[OneTimeKey]:
+    """Write a kept read key into a 0700 temporary directory, and delete it on exit.
+
+    Args:
+      entry: The kept key and its certificate.
+
+    Yields:
+      key: The key and its directory; ssh reads the key file, which only its owner
+        may.
+
+    """
+    with _key_directory() as directory:
+        write_private(directory / "key", entry.private_key)
+        yield OneTimeKey(directory=directory, public_key=entry.public_key)
 
 
 class GateError(ClientError):
@@ -232,7 +254,14 @@ _EXIT_TEXT: Final = {
 
 
 class Gate:
-    """One signed grant and its key: the node's gate verbs over ssh."""
+    """One signed grant and its key: the node's gate verbs over ssh.
+
+    Attributes:
+      node: Where the node is.
+      reached: Whether a call has reached the node's gate: ssh printed a byte, or
+        exited other than 255, its own failure to connect or sign in.
+
+    """
 
     def __init__(
         self,
@@ -261,6 +290,7 @@ class Gate:
                 f"the grant names no usable node host: {grant.node.host!r}",
             )
         self.node: NodeAddress = grant.node
+        self.reached = False
         self._key = key
         self._runner = runner
         self._tools = tools
@@ -336,11 +366,13 @@ class Gate:
     def _call(
         self,
         *words: str,
+        stdout: IO[bytes],
         stdin: bytes | IO[bytes] | None = None,
-        stdout: IO[bytes] | None = None,
     ) -> None:
         """Run one gate verb and raise ``GateError`` on a nonzero exit."""
-        code = self._runner.run(self._argv(words), stdin=stdin, stdout=stdout)
+        heard = _Heard(stdout)
+        code = self._runner.run(self._argv(words), stdin=stdin, stdout=heard)
+        self.reached = self.reached or heard.anything or code != 255
         if code:
             raise GateError(words[0], code)
 
@@ -421,3 +453,30 @@ def _feed(child: subprocess.Popen[bytes], source: bytes | IO[bytes] | None) -> N
         pipe.close()
     except OSError:
         pass
+
+
+@contextmanager
+def _key_directory() -> Generator[Path]:
+    """Make a 0700 temporary directory for one command's key, and delete it on exit."""
+    directory = Path(tempfile.mkdtemp(prefix="knowop-job-"))
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+class _Heard(io.BytesIO):
+    """Passes what ssh prints on to ``sink``, noting whether it printed anything."""
+
+    def __init__(self, sink: IO[bytes]) -> None:
+        super().__init__()
+        self._sink = sink
+        self.anything = (
+            False  # pragma: no mutate[truthiness] -- Only its truth is read.
+        )
+
+    @override
+    def write(self, buffer: ReadableBuffer, /) -> int:
+        data = bytes(buffer)
+        self.anything = self.anything or bool(data)
+        return self._sink.write(data)
