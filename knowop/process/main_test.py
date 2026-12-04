@@ -743,11 +743,15 @@ def _this_host(server: str) -> str:
 
 @pytest.fixture(autouse=True)
 def this_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run on a host of a known name, placed on no canvas; try a failed upload again at once."""
+    """Run on a known host, free of the shell's canvas and ``SAGENT_*``; retry at once."""
     monkeypatch.delenv("TRAX_CANVAS", raising=False)
     monkeypatch.delenv("LC_TRAX_CANVAS", raising=False)
     # Unset, so what a serve writes of it is undone with the test.
     monkeypatch.delenv("TRAX_SESSION", raising=False)
+    # A shell's allow list naming a provider the export strips (``asub``) fails
+    # every serve: sagent refuses an allow list naming a provider it lacks.
+    for name in ("SAGENT_PROVIDER", "SAGENT_ALLOW_PROVIDERS", "SAGENT_LOG_LEVEL"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(main_module, "host_name", _this_host)
     monkeypatch.setattr(publisher, "retry_delays", lambda: itertools.repeat(0.0))
 
@@ -1596,9 +1600,6 @@ async def test_a_remote_agent_resumes_on_what_its_providers_offer_and_says_so(
     stood: str,
 ) -> None:
     """Chat hears of a switch before the model is first asked on remote and local hosts."""
-    # The shell's would stand for an allow list the start does not give.
-    monkeypatch.delenv("SAGENT_ALLOW_PROVIDERS", raising=False)
-    monkeypatch.delenv("SAGENT_PROVIDER", raising=False)
     if env_allowed:
         monkeypatch.setenv("SAGENT_ALLOW_PROVIDERS", env_allowed)
     if joined:
@@ -1791,11 +1792,8 @@ def _tells_user(frame: dict[str, object]) -> bool:
 
 @pytest.mark.asyncio
 async def test_serve_refuses_an_unknown_allowed_provider(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("SAGENT_ALLOW_PROVIDERS", raising=False)
-    monkeypatch.delenv("SAGENT_PROVIDER", raising=False)
     code = await serve(
         ("--allow-providers", "not-a-provider"),
         session_id=_SESSION,

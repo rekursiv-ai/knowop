@@ -3322,8 +3322,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.16.dev71+g8ebc4e544"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#8ebc4e544c62d456f4e09497b9338bbe859fac99" }
+version = "0.1.16.dev73+g77a1bc714"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#77a1bc71467a49fc053efc775b5f535c2cd285b4" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
