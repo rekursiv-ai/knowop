@@ -907,6 +907,31 @@ async def test_each_time_a_turn_tells_is_now_on_a_host_away_from_utc(
 
 
 @pytest.mark.asyncio
+async def test_each_state_names_the_agents_a_restore_could_not_bring_back(
+    tmp_path: Path,
+) -> None:
+    """A viewer that comes later reads them in the state the relay keeps."""
+    sent: list[EventLine | StateLine | SettingsLine] = []
+    async with _published(tmp_path) as p:
+        assert {line.state.lost for line in p.states()} == {()}
+        publisher = Publisher(
+            p.agent,
+            team=p.team,
+            client=p.store,
+            session_id=_SESSION,
+            part=_PART,
+            start=0,
+            send=sent.append,
+            lost=["helper", "reviewer"],
+        )
+        await publisher.aclose()
+
+    states = [line.state for line in sent if isinstance(line, StateLine)]
+    assert states
+    assert {state.lost for state in states} == {("helper", "reviewer")}
+
+
+@pytest.mark.asyncio
 async def test_the_first_state_counts_what_a_resumed_session_spent(
     tmp_path: Path,
 ) -> None:

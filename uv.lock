@@ -431,8 +431,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.16.dev13+g96c0c14cb"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#96c0c14cb91d7dbf3e44714ec3ce52e76e88df84" }
+version = "0.1.16.dev14+g8315d9f5f"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#8315d9f5fc3ca036e673f8d317edece54ae3e8d5" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -3322,8 +3322,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.16.dev68+gc0f399c00"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#c0f399c00b8a2bed880fca2e7f4bc4356a445004" }
+version = "0.1.16.dev69+gbdb5534f3"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#bdb5534f37404200658da4125f1b5c2dce0151d6" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3670,8 +3670,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.22.dev15+gc3f99db46"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#c3f99db4682fd1a04c9a0baaf7b412e2e2f3300a" }
+version = "0.1.22.dev16+g126f267bf"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#126f267bfc547eab5af69d7c481aaa2651fb6f49" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },

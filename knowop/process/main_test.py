@@ -208,17 +208,28 @@ class _Relay:
     refusing: HTTPStatus | None = None
     live: ServerConnection | None = None
     arrived: asyncio.Condition = field(default_factory=asyncio.Condition)
+    reading: int = 0
+    """The connections whose frames are still being read."""
+
+    ended: asyncio.Task[int] | None = None
+    """The process, once it has ended (``watch``)."""
 
     async def handle(self, connection: ServerConnection) -> None:
         frames: list[str] = []
         self.connections.append(frames)
         self.live = connection
-        with contextlib.suppress(ConnectionClosed):
-            async for message in connection:
-                assert isinstance(message, str)
-                async with self.arrived:
-                    frames.append(message)
-                    self.arrived.notify_all()
+        self.reading += 1
+        try:
+            with contextlib.suppress(ConnectionClosed):
+                async for message in connection:
+                    assert isinstance(message, str)
+                    async with self.arrived:
+                        frames.append(message)
+                        self.arrived.notify_all()
+        finally:
+            async with self.arrived:
+                self.reading -= 1
+                self.arrived.notify_all()
 
     def refuse(self, connection: ServerConnection, request: Request) -> Response | None:
         self.paths.append(request.path)
@@ -226,13 +237,41 @@ class _Relay:
             return None
         return connection.respond(self.refusing, "refused\n")
 
+    async def watch(self, process: asyncio.Task[int]) -> None:
+        """Wake every wait once ``process`` has ended, for ``until`` to stop waiting."""
+        _ = await asyncio.wait([process])
+        async with self.arrived:
+            self.ended = process
+            self.arrived.notify_all()
+
+    # A process that ended sends nothing more once its frames are read, so a wait for
+    # one fails then with why it ended, not after its timeout: a broken process (a
+    # mutant's) costs a test its whole timeout per wait otherwise.
+    async def until(self, ready: Callable[[], bool]) -> None:
+        """Return once ``ready`` holds; fail if the process ended without it."""
+        async with asyncio.timeout(5), self.arrived:
+            await self.arrived.wait_for(lambda: ready() or self._spent())
+        if not ready():
+            ended = self.ended
+            assert ended is not None
+            if ended.cancelled():
+                why = "cancelled"
+            elif (error := ended.exception()) is not None:
+                why = repr(error)
+            else:
+                why = f"exit {ended.result()}"
+            raise AssertionError(f"the process ended first: {why}")
+
+    def _spent(self) -> bool:
+        """Say whether the process ended and its every frame was read."""
+        return self.ended is not None and self.reading == 0
+
     async def seen(
         self,
         wanted: Callable[[dict[str, object]], bool],
     ) -> dict[str, object]:
         """Return the first frame ``wanted`` takes, once one has come."""
-        async with asyncio.timeout(5), self.arrived:
-            await self.arrived.wait_for(lambda: self.found(wanted) is not None)
+        await self.until(lambda: self.found(wanted) is not None)
         found = self.found(wanted)
         assert found is not None
         return found
@@ -749,11 +788,12 @@ async def _serving(
                 **({"remote": True} if remote else {}),
             ),
         )
+        watching = asyncio.create_task(relay.watch(task))
         try:
             yield task, server
         finally:
             _ = task.cancel()
-            _ = await asyncio.gather(task, return_exceptions=True)
+            _ = await asyncio.gather(task, watching, return_exceptions=True)
 
 
 async def _exited(task: asyncio.Task[int]) -> int:
@@ -1084,8 +1124,7 @@ async def test_a_line_from_chat_is_the_authors_and_the_agent_answers_it(
 async def _completed(relay: _Relay, responses: int) -> None:
     """Return once the model has completed ``responses`` responses in all."""
     wanted = _is("event", event="ModelResponseCompleted")
-    async with asyncio.timeout(5), relay.arrived:
-        await relay.arrived.wait_for(lambda: len(relay.every(wanted)) >= responses)
+    await relay.until(lambda: len(relay.every(wanted)) >= responses)
 
 
 def _line(text: str, *, canvas: UUID | None = None) -> JSON:
@@ -1727,7 +1766,9 @@ async def test_chat_hears_of_one_agent_left_out_and_each_whose_provider_switched
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
-    assert [each.kwargs["agents"] for each in made.call_args_list] == [restored]
+    assert [
+        (each.kwargs["agents"], each.kwargs["lost"]) for each in made.call_args_list
+    ] == [(restored, ("reviewer",))]
     why = "KnowOp's cloud cannot sign in to" if remote else f"{_HOST} does not offer"
     assert [each["payload"] for each in told] == [
         event_payload(AgentMessage(sender="KnowOp", recipient="user", content=said))
@@ -1824,10 +1865,9 @@ async def test_a_halt_for_all_halts_every_agent_and_chats_halt_the_root_alone(
         _ = await relay.seen(_is("event", event="ModelHalt"))
         chats = (opened.halts, list(critic_halts))
         _ = await relay.send("ModelHalt", {"py/object": "ModelHalt"}, recipient="all")
-        async with asyncio.timeout(5), relay.arrived:
-            _ = await relay.arrived.wait_for(
-                lambda: len(relay.every(_is("event", event="ModelHalt"))) == 2,
-            )
+        await relay.until(
+            lambda: len(relay.every(_is("event", event="ModelHalt"))) == 2,
+        )
         await relay.close(CLOSE_TAKEN_OVER)
         _ = await _exited(task)
 
@@ -2348,10 +2388,9 @@ async def test_a_slash_line_that_raises_is_answered_as_an_error_and_logged(
         _ = await relay.send("ModelHalt", {"py/object": "ModelHalt"})
         _ = await relay.seen(_is("event", event="ModelHalt"))
         _ = await relay.send("Command", {"line": "/model"})
-        async with asyncio.timeout(5), relay.arrived:
-            _ = await relay.arrived.wait_for(
-                lambda: len(relay.every(_is("event", event="CommandOutput"))) == 2,
-            )
+        await relay.until(
+            lambda: len(relay.every(_is("event", event="CommandOutput"))) == 2,
+        )
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
@@ -2762,10 +2801,7 @@ async def test_a_slash_line_from_chat_has_the_team_the_panes_and_the_theme_of_it
         for line in lines:
             _ = await relay.send("Command", {"line": line})
         said = _is("event", event="CommandOutput")
-        async with asyncio.timeout(5), relay.arrived:
-            _ = await relay.arrived.wait_for(
-                lambda: len(relay.every(said)) == len(lines),
-            )
+        await relay.until(lambda: len(relay.every(said)) == len(lines))
         outputs = [cast("dict[str, str]", f["payload"]) for f in relay.every(said)]
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
@@ -2806,6 +2842,21 @@ async def test_a_refused_key_exits_1_before_any_agent_is_built(opened: _Opened) 
 
     assert code == 1
     assert opened.flags == []
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_a_frame_fails_at_once_when_the_process_ends_without_it(
+    opened: _Opened,
+) -> None:
+    async with _relayed() as relay:
+        relay.refusing = HTTPStatus.UNAUTHORIZED
+        async with _serving(relay) as (task, _):
+            with pytest.raises(AssertionError, match="ended first: exit 1"):
+                async with asyncio.timeout(1):
+                    _ = await relay.seen(_is("hello"))
+            assert task.done()
+
+    del opened
 
 
 @pytest.mark.parametrize(

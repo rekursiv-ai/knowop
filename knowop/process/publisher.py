@@ -16,7 +16,8 @@ session of its own, started at its first save ``spawned_by`` its spawner's sessi
 its label the link's note, named by its folders from the root's down
 (``projects.session_id``), as ``knowop upload`` names it. A child whose journal a
 restore wrote (``resume.RestoredAgent``) goes on in the session it was restored from,
-named by that session's ``cli_session_id``. A refused child is let go; the root's
+named by that session's ``cli_session_id``. One the restore could not bring back is
+named in each state (``AgentState.lost``). A refused child is let go; the root's
 session goes on.
 
 ::
@@ -91,7 +92,7 @@ from knowop.process.codec import event_payload
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable, Mapping
+    from collections.abc import Awaitable, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from sagent.agent.team import Team
@@ -136,6 +137,8 @@ class Publisher:
       start: The journal's first position not yet stored.
       send: Sends one line up; it never blocks.
       agents: Each agent's journal a restore wrote, and the session it goes on in.
+      lost: The label of each agent a restore could not bring back, which each
+        state names, so a viewer that comes later reads why it takes no message.
 
     """
 
@@ -150,11 +153,13 @@ class Publisher:
         start: int,
         send: Callable[[EventLine | StateLine | SettingsLine], None],
         agents: Mapping[Path, RestoredAgent] | None = None,
+        lost: Sequence[str] = (),
     ) -> None:
         self._agent = agent
         self._team = team
         self._session_id = session_id
         self._restored: Mapping[Path, RestoredAgent] = agents or {}
+        self._lost = tuple(lost)
         self._send = send
         self._status = Status(agent.runtime, spend=agent.spend_usd)
         self._commands: Commands | None = None
@@ -346,6 +351,7 @@ class Publisher:
             jobs=jobs,
             team=team,
             turn_ended=self._turn_ended,
+            lost=self._lost,
         )
 
     def _mid_turn(self, agent: Agent) -> bool:
