@@ -972,6 +972,7 @@ async def _live(
         start=choice.start,
         send=socket.send,
         agents=choice.agents,
+        lost=choice.lost,
     )
     o.agent.runtime.observers.append(publisher)
     if choice.lost:
