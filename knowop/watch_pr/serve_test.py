@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, override
 
 import fcntl
@@ -11,6 +12,7 @@ import sys
 import threading
 
 from trackinizer.client.errors import ClientError
+from trackinizer.lib.posix.systemd import Scoping
 
 import pytest
 
@@ -27,6 +29,7 @@ from knowop.watch_pr.serve import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 
@@ -174,8 +177,18 @@ def test_a_detached_serve_that_ends_says_where_its_log_is(tmp_path: Path) -> Non
     assert held.log.read_text() == "no gh\n"
 
 
-def test_a_detached_serve_that_never_serves_is_given_up(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scoped", [True, False], ids=["systemd", "no-systemd"])
+def test_a_detached_serve_that_never_serves_is_given_up(
+    tmp_path: Path,
+    scoped: bool,
+) -> None:
+    """Started in a scope of its own: closing a terminal stops the terminal's scope."""
     held = files(tmp_path)
+
+    def systemd_run(argv: Sequence[str]) -> tuple[int, str]:
+        del argv
+        return (0 if scoped else 127), ""
+
     ticks = iter([0.0, 5.0, 11.0])
     slept: list[float] = []
     started: list[object] = []
@@ -190,6 +203,7 @@ def test_a_detached_serve_that_never_serves_is_given_up(tmp_path: Path) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(subprocess, "Popen", Running)
+        patch.setattr(serve_module, "Scoping", partial(Scoping, run=systemd_run))
         with pytest.raises(ServingError, match="did not start"):
             _ = detach(
                 ["knowop"],
@@ -198,7 +212,8 @@ def test_a_detached_serve_that_never_serves_is_given_up(tmp_path: Path) -> None:
                 clock=lambda: next(ticks),
             )
     assert slept == [0.1]
-    assert started == [["knowop"]]
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--"] if scoped else []
+    assert started == [[*scope, "knowop"]]
 
 
 def test_a_held_lock_that_names_no_pid_yet_names_none(tmp_path: Path) -> None:

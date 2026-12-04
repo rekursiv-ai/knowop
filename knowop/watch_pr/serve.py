@@ -9,8 +9,9 @@ A serve with nothing to watch for :data:`IDLE_SEC` ends; ``knowop watch-pr add``
 one again when none runs.
 
 :func:`detach` starts a serve that outlives the command that started it: in a session
-of its own, its output to its log, holding none of the caller's pipes, so a tool call
-that runs ``knowop watch-pr serve --detach`` returns at once.
+of its own, and a systemd scope of its own where one can be had, its output to its log,
+holding none of the caller's pipes, so a tool call that runs ``knowop watch-pr serve
+--detach`` returns at once, and closing the terminal leaves the serve running.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import time
 
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.posix.pids import locked
+from trackinizer.lib.posix.systemd import Scoping
 from trackinizer.lib.userdirs import state_dir
 
 from knowop.service import server_tag
@@ -180,7 +182,7 @@ def detach(
     files.log.parent.mkdir(parents=True, exist_ok=True)
     with files.log.open("ab") as log:
         started = subprocess.Popen(  # noqa: S603 -- knowop's own argv, no shell.
-            list(command),
+            Scoping().argv(list(command)),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,

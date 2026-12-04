@@ -515,10 +515,8 @@ class TerminalServing:
                 terminate_grace_sec=2.0,
                 unattended_sec=wire_terminals.DAEMON_GRACE_SEC,
             ),
-            wrap=partial(
-                self._scoping.argv,
-                unit=f"knowop-terminal-{opened.terminal_id}",
-            ),
+            unit=f"knowop-terminal-{opened.terminal_id}",
+            scoping=self._scoping,
         )
         if ready is True:
             return True

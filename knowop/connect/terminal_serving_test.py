@@ -13,6 +13,7 @@ import functools
 import logging
 import os
 import pwd
+import shutil
 import stat
 import threading
 import uuid
@@ -71,6 +72,7 @@ from knowop.connect.wake import Wake
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
 
+    from trackinizer.lib.posix.systemd import Scoping
     from trackinizer.wire.wire_terminals import TerminalWait
     from websockets.asyncio.client import ClientConnection
 
@@ -145,7 +147,9 @@ class _Launch:
 
     address: Path
     command: list[str]
+    log: Path
     winsize: tuple[int, int]
+    timeout_sec: float
     hosting: Hosting
     argv: list[str]
 
@@ -156,6 +160,9 @@ class _Hosts:
 
     shells: list[_HeldShell]
     ready: bool | None = True
+    vanish: bool = False
+    """Whether a shell's folder is gone by the time its host fails to start."""
+
     stop_status: int = 143
     launches: list[_Launch] = field(default_factory=list[_Launch])
     attaches: list[tuple[Path, bytes, int | None]] = field(
@@ -176,9 +183,10 @@ class _Hosts:
         winsize: tuple[int, int],
         timeout_sec: float,
         hosting: Hosting,
-        wrap: Callable[[list[str]], list[str]],
+        unit: str,
+        scoping: Scoping | None,
     ) -> bool | None:
-        del log, timeout_sec
+        assert scoping is not None
         record = address.parent / "terminal.json"
         self.records.append(
             (
@@ -191,11 +199,15 @@ class _Hosts:
             _Launch(
                 address=address,
                 command=list(command),
+                log=log,
                 winsize=winsize,
+                timeout_sec=timeout_sec,
                 hosting=hosting,
-                argv=wrap(["host"]),
+                argv=scoping.argv(["host"], unit=unit),
             ),
         )
+        if self.vanish:
+            shutil.rmtree(address.parent.resolve())
         return self.ready
 
     def attach(self, address: Path, *, detach_key: bytes, offset: int | None) -> object:
@@ -211,8 +223,9 @@ def _hosts(
     monkeypatch: pytest.MonkeyPatch,
     *shells: _HeldShell,
     ready: bool | None = True,
+    vanish: bool = False,
 ) -> _Hosts:
-    hosts = _Hosts(shells=list(shells) or [_HeldShell()], ready=ready)
+    hosts = _Hosts(shells=list(shells) or [_HeldShell()], ready=ready, vanish=vanish)
     monkeypatch.setattr(terminal_serving, "launch", hosts.launch)
     monkeypatch.setattr(attach, "RemoteTerminal", hosts.attach)
     monkeypatch.setattr(attach, "stop", hosts.stop)
@@ -302,6 +315,7 @@ async def test_a_shell_runs_under_a_host_that_outlives_the_daemon(
 
     (launched,) = hosts.launches
     assert launched.winsize == (30, 100)
+    assert launched.timeout_sec == 10.0
     assert launched.hosting.clean_env
     assert launched.hosting.terminate_grace_sec == 2.0
     # A host no daemon takes up again ends its shell after the server's grace.
@@ -625,12 +639,15 @@ async def test_a_socket_that_drops_while_a_shell_is_taken_up_is_dialed_again(
     assert _result(again) == (b"x", 0)
 
 
+@pytest.mark.parametrize("vanish", [False, True], ids=["kept", "gone"])
 async def test_a_shell_that_cannot_start_says_where_its_log_is_and_leaves_nothing(
     monkeypatch: pytest.MonkeyPatch,
+    vanish: bool,
 ) -> None:
+    """A folder another close already removed is no error."""
     socket = _FakeSocket()
     _ = _connector(monkeypatch, socket)
-    hosts = _hosts(monkeypatch, ready=False)
+    hosts = _hosts(monkeypatch, ready=False, vanish=vanish)
     opened = _opened()
 
     await _terminal_run(_terminal_serving("http://box.invalid", "/bin/sh"), opened)
@@ -642,6 +659,7 @@ async def test_a_shell_that_cannot_start_says_where_its_log_is_and_leaves_nothin
         f"knowop: the shell did not start; see {log}\r\n".encode(),
         1,
     )
+    assert [launched.log for launched in hosts.launches] == [log]
     assert hosts.attaches == []
     assert not (
         state_dir() / "rekursiv-ai" / "knowop" / "terminals" / str(opened.terminal_id)
