@@ -3,9 +3,12 @@
 ``submit`` snapshots the repository you are in, asks the server for a job and a
 one-job ssh certificate, and uploads the code as a git bundle directly to the node.
 ``results`` and ``logs`` read the job back from the node the same way. The server
-only brokers the job; no code or result bytes pass through it, and this computer
-holds no long-lived key: every command makes a throwaway key and deletes it when it
-ends. It needs ``ssh``, ``ssh-keygen`` and ``git`` on ``PATH``.
+only brokers the job; no code or result bytes pass through it. ``submit`` makes a
+throwaway key and deletes it when it ends. A read key and its certificate, which
+reach one job's files for an hour, are kept for the caller who asked
+(:mod:`job_reads`), so later reads of that job use them again until five minutes
+before they expire, once the server still shows the caller the job. It needs
+``ssh``, ``ssh-keygen`` and ``git`` on ``PATH``.
 
 ``status``, ``cancel``, ``secrets`` and ``secret`` only read and change what the
 server holds; :mod:`job_records` runs them, with no ssh.
@@ -18,11 +21,12 @@ the server, with no ssh.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, cast, override
 
 import codecs
+import functools
 import io
 import re
 import shutil
@@ -30,7 +34,7 @@ import tempfile
 import time
 
 from trackinizer.client.errors import ClientError
-from trackinizer.lib.userdirs import data_dir
+from trackinizer.lib.userdirs import data_dir, state_dir
 from trackinizer.trax.commands import Command, HelpPage, TraxArgumentParser
 from trackinizer.trax.connection import server_dir
 from trackinizer.trax.context import cwd, out_stream
@@ -40,7 +44,7 @@ from knowop.jobs import job_records
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Sequence
     from typing import TextIO
 
     import argparse
@@ -48,12 +52,12 @@ if TYPE_CHECKING:
     from _typeshed import ReadableBuffer
     from trackinizer.client.client import Client
     from trackinizer.wire import wire_job
-    from trackinizer.wire.wire_job import Grant, GrantStatus
+    from trackinizer.wire.wire_job import Grant, GrantStatus, JobView
 
     import pydantic
 
     from knowop.connect import job_limits
-    from knowop.jobs import host_job, job_fetch, job_source, job_ssh
+    from knowop.jobs import host_job, job_fetch, job_reads, job_source, job_ssh
     from knowop.jobs.job_source import BundleInfo, Snapshot
     from knowop.jobs.job_ssh import Gate, Runner, Tools
 else:
@@ -64,6 +68,7 @@ else:
     pydantic = lazy_import("pydantic")
     wire_job = lazy_import("trackinizer.wire.wire_job")
     job_fetch = lazy_import("knowop.jobs.job_fetch")
+    job_reads = lazy_import("knowop.jobs.job_reads")
     job_source = lazy_import("knowop.jobs.job_source")
     job_ssh = lazy_import("knowop.jobs.job_ssh")
     host_job = lazy_import("knowop.jobs.host_job")
@@ -87,7 +92,13 @@ _MEMORY: Final = "32G"
 
 
 class Rig:
-    """What a flow talks to: the server, ssh, and the clock."""
+    """What a flow talks to: the server, ssh, and the clocks.
+
+    Attributes:
+      clock: Monotonic seconds, for waits.
+      now: The time of day in UTC, which a certificate's expiry is read against.
+
+    """
 
     def __init__(
         self,
@@ -97,12 +108,14 @@ class Rig:
         tools: Tools,
         sleep: Callable[[float], None],
         clock: Callable[[], float],
+        now: Callable[[], datetime],
     ) -> None:
         self.client = client
         self.runner = runner
         self.tools = tools
         self.sleep = sleep
         self.clock = clock
+        self.now = now
 
 
 class Job(Command):
@@ -119,7 +132,8 @@ class Job(Command):
             "over ssh, and prints the job id. "
             "'results' downloads the job's output straight from the node. The "
             "server only brokers the job and signs a one-job certificate; no code "
-            "or result bytes pass through it, and this computer keeps no key. "
+            "or result bytes pass through it. 'logs' and 'results' keep a job's "
+            "read certificate, which lasts an hour, and use it again. "
             "With --host NAME, CMD runs instead on a computer of yours that runs "
             "'knowop connect --jobs': it fetches the commit you pushed into a fresh "
             "worktree and runs CMD there under a memory cap, and its log and results "
@@ -516,11 +530,11 @@ class Job(Command):
           follow: Keep streaming until the job ends.
 
         """
-        with _read_gate(rig, job) as gate:
-            try:
-                gate.logs(_TextSink(out_stream()), follow=follow)
-            except KeyboardInterrupt:
-                raise SystemExit(130) from None
+        sink = _TextSink(out_stream())
+        try:
+            _ = _read(rig, job, lambda gate: gate.logs(sink, follow=follow))
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
 
     @classmethod
     def run_results(cls, rig: Rig, job: int, *, to: str | None) -> None:
@@ -533,9 +547,11 @@ class Job(Command):
 
         """
         results = results_dir(rig.client.base_url, job, to)
-        view = rig.client.job_view(job)
-        with _read_gate(rig, job) as gate:
-            done = job_fetch.fetch(gate, gate.manifest(), results=results)
+        view, done = _read(
+            rig,
+            job,
+            lambda gate: job_fetch.fetch(gate, gate.manifest(), results=results),
+        )
         (results / "job.json").write_text(f"{view.model_dump_json(indent=2)}\n")
         echo(
             f"results: {results / 'out'} "
@@ -668,6 +684,7 @@ def _rig(client_factory: Callable[[], Client]) -> Rig:
         tools=tools,
         sleep=time.sleep,
         clock=time.monotonic,
+        now=functools.partial(datetime.now, UTC),
     )
 
 
@@ -722,9 +739,52 @@ def _await_grant(rig: Rig, poll: Callable[[float], GrantStatus]) -> Grant:
             rig.sleep(1)
 
 
-@contextmanager
-def _read_gate(rig: Rig, job: int) -> Generator[Gate]:
-    """Get a read certificate for ``job`` and yield a gate that uses it."""
+# A kept certificate ssh cannot sign in with (the node revoked the job's line, or
+# rotated its host key) fails before the node says anything; once it has said
+# anything, a retry would print the log again.
+# One that ssh cannot sign in with is dropped, and a new one asked for, once.
+def _read[T](rig: Rig, job: int, use: Callable[[Gate], T]) -> tuple[JobView, T]:
+    """Show ``job``, then run ``use`` on a gate to it, with any kept certificate."""
+    client = rig.client
+    path = (
+        state_dir()
+        / "rekursiv-ai"
+        / "knowop"
+        / "job-reads"
+        / server_dir(client.base_url)
+        / f"{job}.json"
+    )
+    caller = job_reads.identity(client.base_url, client.api_key)
+    kept = job_reads.load(path, job=job, caller=caller, now=rig.now())
+    # The server checks the bearer that reaches it, which a box's egress proxy adds
+    # unseen here; so a job no longer the caller's is never read again.
+    try:
+        view = client.job_view(job)
+    except ClientError:
+        if kept is not None:
+            job_reads.drop(path, serial=kept.grant.serial)
+        raise
+    if kept is not None:
+        with job_ssh.kept_key(kept) as key:
+            gate = job_ssh.Gate(key, kept.grant, runner=rig.runner, tools=rig.tools)
+            try:
+                return view, use(gate)
+            except job_ssh.GateError as err:
+                if err.exit_code != 255 or gate.reached:
+                    raise
+        job_reads.drop(path, serial=kept.grant.serial)
+    return view, _new_read(rig, job, use, path=path, caller=caller)
+
+
+def _new_read[T](
+    rig: Rig,
+    job: int,
+    use: Callable[[Gate], T],
+    *,
+    path: Path,
+    caller: str,
+) -> T:
+    """Run ``use`` on a new read certificate for ``job``, kept at ``path``."""
     with job_ssh.one_time_key(rig.runner, tools=rig.tools) as key:
         ticket = rig.client.job_read_grant(
             job,
@@ -734,7 +794,17 @@ def _read_gate(rig: Rig, job: int) -> Generator[Gate]:
             rig,
             lambda wait: rig.client.job_grant_serial(job, ticket.serial, wait=wait),
         )
-        yield job_ssh.Gate(key, grant, runner=rig.runner, tools=rig.tools)
+        job_reads.save(
+            path,
+            job_reads.Entry(
+                identity=caller,
+                private_key=key.private.read_text(),
+                public_key=key.public_key,
+                grant=grant,
+            ),
+            now=rig.now(),
+        )
+        return use(job_ssh.Gate(key, grant, runner=rig.runner, tools=rig.tools))
 
 
 def _upload(gate: Gate, snap: Snapshot, scratch: Path, grant: Grant) -> BundleInfo:

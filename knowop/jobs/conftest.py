@@ -7,7 +7,7 @@ module imports another.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import IO, TYPE_CHECKING, Final, cast
@@ -296,7 +296,10 @@ def _job(state: str = "queued", **fields: object) -> JobView:
 
 
 class _Time:
-    """A clock that only moves when something waits."""
+    """A clock that only moves when something waits.
+
+    Its wall clock starts an hour before ``_grant``'s certificate expires.
+    """
 
     def __init__(self) -> None:
         self.now = 0.0
@@ -304,6 +307,9 @@ class _Time:
 
     def clock(self) -> float:
         return self.now
+
+    def utc(self) -> datetime:
+        return datetime(2026, 10, 21, 11, tzinfo=UTC) + timedelta(seconds=self.now)
 
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
@@ -314,6 +320,7 @@ class _Server:
     """The server's ``job_*`` methods, scripted, recording every call."""
 
     base_url = "https://trax.example"
+    api_key = "key-jan"
 
     def __init__(self, time: _Time) -> None:
         self.time = time
@@ -397,6 +404,14 @@ class _Node:
         self.files: dict[str, bytes] = {"a.txt": b"alpha", "d/b.bin": b"beta"}
         self.interrupt = False
         self.log_chunks = ["é".encode()[:1], "é".encode()[1:] + b" line\n"]
+        self.refused = 0
+        """How many of the next ssh calls exit 255 before the node says anything."""
+
+        self.log_exit = 0
+        """What ``logs`` exits with once it has sent the log."""
+
+        self.keys: list[str] = []
+        """What each ssh call's identity file held when it ran."""
 
     def run(
         self,
@@ -408,13 +423,18 @@ class _Node:
         if argv[0] == "ssh-keygen":
             key = Path(argv[argv.index("-f") + 1])
             self.keygen_dirs.append(key.parent)
-            key.write_text("PRIVATE\n")
+            key.write_text(f"PRIVATE {len(self.keygen_dirs)}\n")
             key.with_suffix(".pub").write_text(f"{_PUBLIC} knowop-job\n")
             return 0
         if stdout is None:
             raise ValueError("Expected stdout is not None.")
         words = list(argv[argv.index("--") + 1 :])
         self.words.append(words)
+        identity = next(arg for arg in argv if arg.startswith("IdentityFile="))
+        self.keys.append(Path(identity.partition("=")[2]).read_text())
+        if self.refused:
+            self.refused -= 1
+            return 255
         match words[0]:
             case "bases":
                 _ = stdout.write("".join(f"{each}\n" for each in self.bases).encode())
@@ -439,6 +459,7 @@ class _Node:
                     raise KeyboardInterrupt
                 for chunk in self.log_chunks:
                     _ = stdout.write(chunk)
+                return self.log_exit
             case "manifest":
                 for path, data in self.files.items():
                     entry = {
@@ -477,6 +498,7 @@ class _Rig:
             tools=_TOOLS,
             sleep=self.time.sleep,
             clock=self.time.clock,
+            now=self.time.utc,
         )
 
 

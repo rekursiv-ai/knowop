@@ -124,6 +124,7 @@ def test_large_bundle_and_results_never_enter_server_request_bodies(
             tools=_TOOLS,
             sleep=world.time.sleep,
             clock=world.time.clock,
+            now=world.time.utc,
         )
         job_commands.Job.run_submit(
             rig,
