@@ -6,7 +6,9 @@ real team of scripted agents.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -15,12 +17,20 @@ import threading
 
 from sagent.agent.agent import Agent
 from sagent.agent.team import MessageKind, Team
-from sagent.journal.types import AgentMessage, SystemMessage
-from sagent.model.scripted import ScriptedProvider
+from sagent.journal.types import AgentMessage, SystemMessage, UncategorizedToolResult
+from sagent.model.scripted import ScriptedProvider, call, reply
 from sagent.providers.catalog import ModelCatalog
-from sagent.tools.types import ToolContext
+from sagent.tools.agent_send import AgentSend
+from sagent.tools.display import ToolDisplay
+from sagent.tools.types import (
+    ToolContext,
+    ToolOutput,
+    ToolStreamingResult,
+    whole_output,
+)
 from trackinizer.client.errors import ClientError
 from trackinizer.wire.wire_sessions import SessionAgent
+from treekle import PlainTree
 
 import pytest
 import pytest_asyncio
@@ -477,6 +487,108 @@ async def test_an_agent_with_peer_messaging_off_hears_no_one_and_says_so(
     assert refusal.text == (
         "[message refused] Cross-session peer messaging is disabled for this agent."
     )
+
+
+# The relay posts after AgentSend returns, when the sender can still be busy.
+# Testing an idle sender would miss a dropped failure notice.
+@pytest.mark.asyncio
+async def test_a_send_refused_mid_turn_reaches_its_sender_s_model_after_the_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    busy = _Busy()
+    refused = asyncio.Event()
+    provider = ScriptedProvider(
+        replies=[
+            reply(
+                calls=[
+                    call("AgentSend", "s1", to=f"lead#{_LEAD}", content="green"),
+                    call("Busy", "b1"),
+                ],
+            ),
+            reply("done"),
+            reply("told"),
+        ],
+    )
+    team = Team(catalog=ModelCatalog(factories={"scripted": ScriptedProvider}))
+    agent = Agent(
+        model=provider["scripted"],
+        tools=[AgentSend(team=team), busy],
+        tool_context=ToolContext(cwd=tmp_path),
+    )
+    _ = team.join(agent, label="Agent")
+    monkeypatch.setattr(team, "refuse", partial(_then_set, team.refuse, refused))
+    async with (
+        team,
+        ServerRelay(_Server(), session_id=_SESSION, team=team, root="Agent") as relay,
+        agent,
+    ):
+        team.relay = relay
+        sent = asyncio.create_task(agent.send("go"))
+        async with asyncio.timeout(2):
+            _ = await refused.wait()
+        assert agent.runtime.running_tools
+        busy.release.set()
+        assert await sent == "told"
+
+    notes = [
+        r.content
+        for r in provider.requests[2].records
+        if isinstance(r, SystemMessage) and r.subtype == "nudge"
+    ]
+    assert notes == [
+        (
+            f"Your message to lead#{_LEAD} was not delivered: name another session's "
+            "agent by its session's number, such as lead#412, as its messages are signed"
+        ),
+    ]
+
+
+def _then_set(
+    refuse: Callable[[str, str, str], None],
+    told: asyncio.Event,
+    sender: str,
+    recipient: str,
+    why: str,
+) -> None:
+    """Call the team's ``refuse``, then set ``told`` so the test can go on."""
+    refuse(sender, recipient, why)
+    told.set()
+
+
+@dataclass(slots=True, kw_only=True)
+class _Busy:
+    """Keep the agent busy so the test can catch a dropped refusal notice."""
+
+    name: str = "Busy"
+    description: str = "Runs until released."
+    schema: Mapping[str, PlainTree] = field(default_factory=dict[str, "PlainTree"])
+    display: ToolDisplay = field(default_factory=ToolDisplay)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def summary(self, arguments: Mapping[str, PlainTree]) -> str:
+        del arguments
+        return self.name
+
+    def serialize_key(
+        self,
+        context: ToolContext,
+        arguments: Mapping[str, PlainTree],
+    ) -> str | None:
+        del context, arguments
+        return None
+
+    def call(
+        self,
+        context: ToolContext,
+        arguments: Mapping[str, PlainTree],
+    ) -> ToolStreamingResult[UncategorizedToolResult, object, object]:
+        del context, arguments
+        return whole_output(self._run())
+
+    async def _run(self) -> ToolOutput[UncategorizedToolResult, object, object]:
+        _ = await self.release.wait()
+        return ToolOutput(stdout=("ok",), result=UncategorizedToolResult())
 
 
 if __name__ == "__main__":

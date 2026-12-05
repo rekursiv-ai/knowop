@@ -51,10 +51,10 @@ reader can find them. Your `KnowOp` tool's `session.self` gives your `LABEL#UUID
 
 An issue's `owner` and its `produced_by` sessions name the agents on it. When one
 is still working (its session `active`, its last record, in `agentsession N
-records`, under an hour old), message it with `AgentSend` (to `LABEL#UUID`, or
-`LABEL#N`) to coordinate, or to ask what the issue leaves out, before you change
-what it works on. Idle an hour or more, or ended: send nothing, and work from the
-issue and its session's records.
+records`, under an hour old), message it with `AgentSend` to `LABEL#N`, its
+session's number (not its UUID), to coordinate, or to ask what the issue leaves
+out, before you change what it works on. Idle an hour or more, or ended: send
+nothing, and work from the issue and its session's records.
 
 ## Writing
 
