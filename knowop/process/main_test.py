@@ -536,6 +536,8 @@ class _Server(_Client):
         retry_attempts: int = 3,
     ) -> PlainTree:
         del timeout, retry_attempts
+        if path.startswith("/api/sessions/") and path.endswith("/process"):
+            return {"process_id": str(_PROCESS), "token": f"run-key-for:{path}"}
         self.placed.append((path, body))
         if self.place_refused:
             raise ClientError("POST place -> 403", status_code=403)
@@ -748,6 +750,8 @@ def this_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LC_TRAX_CANVAS", raising=False)
     # Unset, so what a serve writes of it is undone with the test.
     monkeypatch.delenv("TRAX_SESSION", raising=False)
+    monkeypatch.setenv("TRACKINIZER_URL", "")
+    monkeypatch.setenv("TRACKINIZER_TOKEN", "")
     # A shell's allow list naming a provider the export strips (``asub``) fails
     # every serve: sagent refuses an allow list naming a provider it lacks.
     for name in ("SAGENT_PROVIDER", "SAGENT_ALLOW_PROVIDERS", "SAGENT_LOG_LEVEL"):
@@ -778,9 +782,10 @@ async def _serving(
     """Run ``serve`` in a task against ``relay``; yield it and the fake server."""
     server = server if server is not None else _Server(version=1)
     server.base_url = f"http://127.0.0.1:{relay.port}"
+    run = partial(serve, remote=True) if remote else serve
     with server:
         task = asyncio.create_task(
-            serve(
+            run(
                 args,
                 session_id=_SESSION,
                 process_id=process_id,
@@ -788,8 +793,6 @@ async def _serving(
                 tui=tui,
                 host=host,
                 time_limit=time_limit,
-                # Left at its default unless set, which is a person's own host.
-                **({"remote": True} if remote else {}),
             ),
         )
         watching = asyncio.create_task(relay.watch(task))
@@ -3560,6 +3563,23 @@ def test_a_run_at_a_terminal_serves_its_session_here_with_a_screen(
     assert called["remote"] is False
     assert called["client"] is server
     assert (server.api_key, server.started) == ("k", [])
+    assert called.get("records_key") == f"run-key-for:/api/sessions/{_SESSION}/process"
+    assert called["process_id"] == _PROCESS
+    assert os.environ["TRACKINIZER_URL"] == _PROFILE.url
+    assert os.environ["TRACKINIZER_TOKEN"] == called["records_key"]
+
+
+@pytest.mark.usefixtures("at_terminal")
+def test_a_refused_foreground_key_does_not_start_the_agent(
+    served: _Served,
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refused = Mock(side_effect=ClientError("refused", status_code=403))
+    monkeypatch.setattr(type(server), "post", refused)
+
+    assert main(["--session", str(_SESSION)], profile=_PROFILE) == 1
+    assert served.calls == []
 
 
 @pytest.mark.parametrize(
@@ -3637,6 +3657,10 @@ def test_a_session_named_is_continued_here(served: _Served, server: _Server) -> 
     assert main(["--session", str(other)], profile=_PROFILE) == 0
 
     assert served.calls[0]["session_id"] == other
+    assert (
+        served.calls[0].get("records_key")
+        == f"run-key-for:/api/sessions/{other}/process"
+    )
     assert server.resolved == []
 
 
