@@ -93,6 +93,7 @@ from trackinizer.trax.canvas import canvas_from_env
 from trackinizer.wire.refs import UuidRef
 from trackinizer.wire.wire_science_chat import chat_session_id
 from trackinizer.wire.wire_session_relay import (
+    SESSION_PROCESS_PATH,
     Command,
     Hello,
     ProcessSpec,
@@ -321,15 +322,29 @@ def main(argv: Sequence[str], *, profile: Profile | None) -> int:
             return 1
         # Told to this process's environment, which each tool the agent runs inherits.
         os.environ.update(placement_env(placement))
+        try:
+            key = from_plain(
+                client.post(
+                    SESSION_PROCESS_PATH.format(session_id=session_id),
+                    retry_attempts=1,
+                ),
+                _ForegroundKey,
+            )
+        except (ClientError, ReadError) as error:
+            sys.stderr.write(f"Error: {error}\n")
+            return 1
+        os.environ["TRACKINIZER_URL"] = client.base_url
+        os.environ["TRACKINIZER_TOKEN"] = key["token"]
         return _signalled(
             args,
             session_id=session_id,
-            process_id=uuid4(),
+            process_id=key["process_id"],
             client=client,
             tui=True,
             host=host_name(profile.url),
             time_limit=flags.time_limit,
             remote=False,
+            records_key=key["token"],
         )
 
 
@@ -356,6 +371,7 @@ async def serve(
     host: str,
     time_limit: timedelta | None = None,
     remote: bool = False,
+    records_key: str = "",
 ) -> int:
     """Run the session's agent here, live, until it ends; return the exit code.
 
@@ -375,6 +391,7 @@ async def serve(
         resumes a model its allowed providers lack on the same-vendor counterpart
         they offer, else ``openai/sol-6.2`` (or the first offered provider's
         ``default`` when ``openai`` is not offered).
+      records_key: The foreground process's separate key for record tools.
 
     Returns:
       code: The exit code, as the module's docstring lists them.
@@ -437,7 +454,10 @@ async def serve(
                 KnowOpTools(
                     client,
                     session_id=session_id,
-                    records=Records(client.base_url, api_key=client.api_key),
+                    records=Records(
+                        client.base_url,
+                        api_key=records_key or client.api_key,
+                    ),
                 ),
             ),
         ) as o:
@@ -867,6 +887,7 @@ def _signalled(
     host: str,
     time_limit: timedelta | None,
     remote: bool,
+    records_key: str = "",
 ) -> int:
     """Run :func:`serve`, answering Ctrl+C and SIGTERM as sagent does."""
     try:
@@ -881,6 +902,7 @@ def _signalled(
                     host=host,
                     time_limit=time_limit,
                     remote=remote,
+                    records_key=records_key,
                 ),
             ),
         )
@@ -1466,3 +1488,8 @@ class _Person(TypedDict):
 
 class _Fetched(TypedDict):
     self: _SessionRow
+
+
+class _ForegroundKey(TypedDict):
+    process_id: UUID
+    token: str
