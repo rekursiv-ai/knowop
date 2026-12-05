@@ -3851,6 +3851,8 @@ def test_a_daemons_start_serves_the_session_it_hands_with_its_key(
         remote=remote,
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(handed.model_dump_json() + "\n"))
+    monkeypatch.setenv("TRACKINIZER_URL", "")
+    monkeypatch.setenv("TRACKINIZER_TOKEN", "")
 
     code = main(
         ["--serve", "https://box.example", "--time", "120", "--", "--model", "opus"],
@@ -3864,7 +3866,11 @@ def test_a_daemons_start_serves_the_session_it_hands_with_its_key(
     assert (called["session_id"], called["process_id"]) == (_SESSION, _PROCESS)
     assert (called["host"], called["tui"]) == ("vm", False)
     assert called["remote"] is remote
+    assert called["client"] is server
     assert (server.base_url, server.api_key) == ("https://box.example", handed.token)
+    assert (os.environ["TRACKINIZER_URL"], os.environ["TRACKINIZER_TOKEN"]) == (
+        ("", "") if remote else (server.base_url, handed.token)
+    )
 
 
 def test_a_daemons_start_with_no_session_on_stdin_exits_1(

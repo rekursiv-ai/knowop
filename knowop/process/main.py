@@ -796,6 +796,9 @@ def _served(url: str, args: Sequence[str], *, time_limit: timedelta | None) -> i
         sys.stderr.write(f"Error: stdin holds no session to serve: {error}\n")
         return 1
     with Client(url, api_key=handed.token) as client:
+        if not handed.remote:
+            os.environ["TRACKINIZER_URL"] = client.base_url
+            os.environ["TRACKINIZER_TOKEN"] = handed.token
         return _signalled(
             args,
             session_id=handed.session_id,
