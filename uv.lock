@@ -2751,8 +2751,8 @@ wheels = [
 
 [[package]]
 name = "rekursiv-ai-typings"
-version = "0.1.29.dev21+ge586a51a7"
-source = { git = "https://github.com/rekursiv-ai/typings?branch=main#e586a51a7619ac8d939e1db357e359dc4b8084e9" }
+version = "0.1.29.dev22+g3c3893d95"
+source = { git = "https://github.com/rekursiv-ai/typings?branch=main#3c3893d95cac0d3c5b6f0483b5df0f6eefd7b2a4" }
 
 [[package]]
 name = "requests"
@@ -3324,8 +3324,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.16.dev92+gd47970dc6"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#d47970dc6c00ba4b565d5034b3c8cb488b5b1ae8" }
+version = "0.1.16.dev93+g4500013c4"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#4500013c424bb2daf1f7025e0dfb0ca532d9b096" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },

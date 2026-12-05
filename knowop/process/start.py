@@ -10,7 +10,13 @@ import threading
 import time
 
 from trackinizer.client.errors import ClientError
-from trackinizer.wire.wire_session_relay import ProcessLine
+from trackinizer.wire.wire_session_relay import (
+    UP_WITHIN_SEC,
+    Opened,
+    ProcessLine,
+    StateLine,
+    start_failure,
+)
 
 
 if TYPE_CHECKING:
@@ -43,6 +49,10 @@ class ProcessClient(Protocol):
         """Open live frames, closing their HTTP stream on exit."""
         ...
 
+    def read_process(self, session_id: UUID) -> AgentProcess | None:
+        """Return the session's process, with its output for a writer of the session."""
+        ...
+
 
 def started_process(
     client: ProcessClient,
@@ -50,7 +60,11 @@ def started_process(
     session_id: UUID,
     spec: ProcessSpec,
 ) -> AgentProcess:
-    """Start once the stream opens; return when this process attaches.
+    """Start once the stream opens; return once this process's agent is up.
+
+    Its agent is up once the process attached and then said what its agent does, as
+    the server counts it: a client older than build-before-``Hello`` attaches first,
+    then may fail to build its agent.
 
     Args:
       client: The session's client.
@@ -58,11 +72,13 @@ def started_process(
       spec: Where and how to run it.
 
     Returns:
-      process: The attached process.
+      process: The attached process; one already serving the session as the server
+        answered the start.
 
     Raises:
-      ClientError: The server refused the start or the process detached.
-      TimeoutError: The attachment deadline elapsed.
+      ClientError: The server refused the start or the process detached, saying its
+        agent's last ``Error:`` line while the server still holds its output.
+      TimeoutError: The agent was not up by the deadline.
 
     """
     frames: queue.Queue[ViewerFrame | ClientError] = queue.Queue()
@@ -78,18 +94,17 @@ def started_process(
         cleanup.callback(reader.join)
         try:
             deadline = time.monotonic() + _ATTACHED_SEC
-            _ = _next_frame(frames, deadline=deadline)
+            opened = _next_frame(frames, deadline=deadline, within=_ATTACHED_SEC)
             started = client.start_process(session_id, spec)
-            process = started
-            while process.state not in {"detached", "attached"}:
-                frame = _next_frame(frames, deadline=deadline)
-                if (
-                    isinstance(frame, ProcessLine)
-                    and frame.process.process_id == started.process_id
-                ):
-                    process = frame.process
+            process = _came_up(
+                frames,
+                started=started,
+                opened=opened,
+                deadline=deadline,
+            )
             if process.state == "detached":
-                raise ClientError(f"the process did not start: {process.reason}")
+                why = _why(client, session_id=session_id, failed=process)
+                raise ClientError(f"the process did not start: {why}")
             return process
         finally:
             stopped.set()
@@ -126,13 +141,61 @@ def _next_frame(
     frames: queue.Queue[ViewerFrame | ClientError],
     *,
     deadline: float,
+    within: float,
 ) -> ViewerFrame:
     try:
         frame = frames.get(timeout=max(0.0, deadline - time.monotonic()))
     except queue.Empty:
-        raise TimeoutError(
-            f"the process did not attach within {_ATTACHED_SEC:g} s",
-        ) from None
+        raise TimeoutError(f"the agent did not come up within {within:g} s") from None
     if isinstance(frame, ClientError):
         raise frame
     return frame
+
+
+# Up only by its own word: the stream opened on it up, or it said what its agent does
+# once it attached, frames coming in the session's order. An answer that it serves
+# already says neither: it may be still to come up, or have attached after the stream
+# opened. Once attached it has as long as the server gives it to come up.
+def _came_up(
+    frames: queue.Queue[ViewerFrame | ClientError],
+    *,
+    started: AgentProcess,
+    opened: ViewerFrame,
+    deadline: float,
+) -> AgentProcess:
+    """Follow ``started`` until its agent is up or it ends; return it as it last stood."""
+    process, attached, up, within = started, False, False, _ATTACHED_SEC
+    if (
+        isinstance(opened, Opened)
+        and opened.process is not None
+        and opened.process.process_id == started.process_id
+    ):
+        attached = opened.process.state == "attached"
+        up = attached and opened.state is not None
+    while process.state != "detached" and not up:
+        if attached and within != UP_WITHIN_SEC:
+            within = UP_WITHIN_SEC
+            deadline = time.monotonic() + within
+        frame = _next_frame(frames, deadline=deadline, within=within)
+        if (
+            isinstance(frame, ProcessLine)
+            and frame.process.process_id == started.process_id
+        ):
+            process = frame.process
+            attached = process.state == "attached"
+        elif isinstance(frame, StateLine):
+            up = attached
+    return process
+
+
+# Its way back may have started already, the server's process then another one: its
+# output is read only while the server still names the failed process.
+def _why(client: ProcessClient, *, session_id: UUID, failed: AgentProcess) -> str:
+    """Return why ``failed`` did not start, from its output when the server holds it."""
+    try:
+        read = client.read_process(session_id)
+    except ClientError:
+        return failed.reason
+    if read is None or read.process_id != failed.process_id:
+        return failed.reason
+    return start_failure(failed, read.output)

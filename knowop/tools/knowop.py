@@ -113,10 +113,6 @@ class KnowOpClient(KnowHostClient, ProcessClient, Protocol):
         """Stop a session's process."""
         ...
 
-    def read_process(self, session_id: UUID) -> AgentProcess | None:
-        """Read the session's latest process state."""
-        ...
-
     def put(self, path: str, *, body: object = None) -> PlainTree:
         """Replace a server resource."""
         ...

@@ -11,14 +11,14 @@ from uuid import UUID
 from trackinizer.client.errors import ClientError
 from trackinizer.wire.refs import SeqRef
 from trackinizer.wire.wire_job import JobList, JobView
-from trackinizer.wire.wire_session_relay import Opened, ProcessSpec
+from trackinizer.wire.wire_session_relay import ProcessSpec
 from trackinizer.wire.wire_sessions import SessionStart, SessionStartResponse
 from trackinizer.wire.wire_terminals import TerminalHost, TerminalHosts
 
 import pytest
 
 from knowop.hosts_test import _KNOWHOST, _KnowHostApi
-from knowop.process.main_test import _attached
+from knowop.process.main_test import _attached, _serving_opened
 from knowop.tools import knowop
 from knowop.tools.records import Records
 from knowop.tools.records_test import _Server
@@ -39,7 +39,7 @@ class _Client:
         self.api = _KnowHostApi(knowhosts=[dict(_KNOWHOST)])
         self.answer = _attached()
         self.failure: ClientError | None = None
-        self.frames = [Opened()]
+        self.frames = [_serving_opened()]
         self.starts: list[SessionStart] = []
         self.started: list[ProcessSpec] = []
         self.resolved: list[SeqRef] = []
