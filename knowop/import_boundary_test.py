@@ -68,6 +68,12 @@ _PROCESS_ALLOWED: Final = ("sagent",)
 # ToolServing builds the records sagent's tool wire carries, so the export names its
 # session types as sagent's own: the wire refuses trackinizer's copy of a record.
 _TOOL_SERVING_ALLOWED: Final = ("sagent.journal.types",)
+_MEDIA_WORKER_ALLOWED: Final = (
+    "sagent.agent",
+    "sagent.providers",
+    "sagent.tools",
+    "wesearch.fetch",
+)
 
 
 def _shipped() -> list[Path]:
@@ -94,6 +100,8 @@ def test_a_shipped_module_imports_only_the_client_trackinizer_and_the_stdlib(
         if path.relative_to(_CWD).parts[0] == "process"
         else _TOOL_SERVING_ALLOWED
         if path == _CWD / "connect" / "tool_serving.py"
+        else _MEDIA_WORKER_ALLOWED
+        if path.parent == _CWD / "connect" / "media_worker"
         else ()
     )
 

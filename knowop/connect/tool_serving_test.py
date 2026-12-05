@@ -1681,6 +1681,7 @@ async def test_it_serves_sagents_defaults_and_the_web_and_paper_tools(
         "PaperDetails",
         "PaperAuthor",
         "PaperFetch",
+        "Media",
     )
 
 
