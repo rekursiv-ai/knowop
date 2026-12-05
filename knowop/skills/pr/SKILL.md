@@ -23,6 +23,8 @@ disagrees with it, trust the help.
   and put later ones in a new pull request.
 - Work in a worktree of your own, branched from the base fetched fresh.
 - Commit and push after each verified step, and print the pull request's link.
+- Name a pull request by its full link, `https://github.com/OWNER/REPO/pull/N`, every
+  time you mention it, never `#N` alone: Chat draws only the link with its state.
 - Watch it (`knowop watch-pr add`) as soon as it exists.
 - Name the issues it serves in its body, as `Issue#7`, and link it in each
   (`agent-tasks`).
