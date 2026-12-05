@@ -45,12 +45,12 @@ knowop run -- --help                # sagent's own flags and actions
 - Only a screen runs in the `knowop run` process. A run with none (`--headless`,
   or no terminal: an agent's tool call, a script, cron) asks this computer's
   daemon to start the agent in this folder (`--cwd` names another), waits for it
-  to attach, prints the session's id and exits; the agent runs on until stopped.
+  to come up, prints the session's id and exits; the agent runs on until stopped.
 - `--on NAME` does the same through host NAME's daemon (`knowop connect` there),
   in `~` unless `--cwd` names a folder. With no name, the server's own host runs it.
 - A run on this computer connects it first when it is not, as `knowop connect`
   does, saying so and where its log is on stderr.
-- Exit codes: 0 after a stop or a quit, and once a daemon's start attaches; 1 for a
+- Exit codes: 0 after a stop or a quit, and once a daemon's start comes up; 1 for a
   start error, a refused key or a session that is gone; 2 for a refused command; 3
   when another process holds the session; 4 when a daemon's start went 10 minutes
   without its socket; 130 on Ctrl-C. An action exits as sagent's command does.
@@ -167,7 +167,11 @@ ID. A different host requests a normal stop, retires the old process's scoped ke
 and resumes the stored session; the retired process cannot rejoin on reconnect.
 An unspecified or unchanged host leaves a live process running. Foreground terminal
 agents must exit first: their personal login key is not revoked. Do not create a
-new session or pass `--name`. The resumed agent takes its next input normally.
+new session or pass `--name`.
+
+- Name the model bare (`-- --model opus-5.5`); the host picks the provider.
+- The moving call answers `[interrupted]`. Then `<session-resumed>` means it moved;
+  `<session-move-failed>` means it did not, and holds the `Error:` to fix or report.
 
 ## Rules
 

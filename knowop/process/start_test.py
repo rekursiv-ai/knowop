@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Final, override
 from uuid import UUID
 
 import queue
 import threading
+import time
 
 from trackinizer.client.errors import ClientError
 from trackinizer.wire.wire_session_relay import (
@@ -22,7 +23,7 @@ import pytest
 
 from knowop.process import start
 from knowop.process.command import parse_run, run_parser
-from knowop.process.main_test import _SESSION, _attached, _Server
+from knowop.process.main_test import _SESSION, _STATE, _attached, _Server
 
 
 if TYPE_CHECKING:
@@ -49,6 +50,7 @@ def test_attaches_only_the_requested_process(state: str) -> None:
         Opened(),
         ProcessLine(process=_attached("detached", process=UUID(int=99))),
         ProcessLine(process=_attached()),
+        _STATE,
     ]
     assert (
         start.started_process(client, session_id=_SESSION, spec=ProcessSpec()).state
@@ -56,6 +58,163 @@ def test_attaches_only_the_requested_process(state: str) -> None:
     )
     assert client.started == [ProcessSpec()]
     assert client.reader == ("lines", True)
+
+
+def test_a_started_process_is_up_once_its_agent_says_what_it_does() -> None:
+    """A client older than build-before-``Hello`` attaches, then fails to build."""
+    client = _Server(version=1)
+    client.answer = _attached("starting")
+    client.frames = [
+        Opened(),
+        ProcessLine(process=_attached()),
+        ProcessLine(process=_attached("detached")),
+    ]
+    with pytest.raises(ClientError, match="the process did not start: it crashed"):
+        _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+
+
+def test_what_an_agent_said_before_the_start_attached_is_not_its_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent it replaces may say what it does after the start; that is not this one."""
+    client = _Server(version=1)
+    client.answer = _attached("starting")
+    client.frames = [Opened(), _STATE, ProcessLine(process=_attached())]
+    monkeypatch.setattr(start, "_ATTACHED_SEC", 0.001)
+    monkeypatch.setattr(start, "UP_WITHIN_SEC", 0.001)
+    with pytest.raises(TimeoutError, match=r"did not come up within 0\.001 s"):
+        _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+
+
+_ATTACH_THEN_SAY: Final = (ProcessLine(process=_attached()), _STATE)
+
+
+@pytest.mark.parametrize(
+    ("opened", "word"),
+    [
+        (Opened(process=_attached(), state=_STATE.state), ()),
+        (Opened(process=_attached()), (_STATE,)),
+        (Opened(process=_attached("starting")), _ATTACH_THEN_SAY),
+        (
+            Opened(process=_attached(process=UUID(int=99)), state=_STATE.state),
+            _ATTACH_THEN_SAY,
+        ),
+        (Opened(), _ATTACH_THEN_SAY),
+    ],
+    ids=["up", "attached, still to come up", "starting", "another's", "none"],
+)
+def test_an_answer_already_serving_is_up_once_its_own_agent_is_known_to_be(
+    monkeypatch: pytest.MonkeyPatch,
+    opened: Opened,
+    word: tuple[ViewerFrame, ...],
+) -> None:
+    """The server answers a start on its own host with the one already serving.
+
+    It is up when the stream opened on it up, or once it attached and then said what
+    its agent does; an agent's word before its process attached is another's.
+    """
+    client = _Server(version=1)
+    client.answer = _attached()
+    monkeypatch.setattr(start, "_ATTACHED_SEC", 0.001)
+    monkeypatch.setattr(start, "UP_WITHIN_SEC", 0.001)
+    if word:
+        client.frames = [opened, *word[:-1]]
+        with pytest.raises(TimeoutError, match="did not come up"):
+            _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+    client.frames = [opened, *word]
+    assert start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+
+
+@pytest.mark.parametrize(
+    "opened",
+    [Opened(process=_attached("starting")), Opened()],
+    ids=["starting", "none"],
+)
+def test_an_answer_already_serving_is_not_up_by_a_word_said_before_it_attached(
+    monkeypatch: pytest.MonkeyPatch,
+    opened: Opened,
+) -> None:
+    client = _Server(version=1)
+    client.answer = _attached()
+    client.frames = [opened, _STATE]
+    monkeypatch.setattr(start, "_ATTACHED_SEC", 0.001)
+    monkeypatch.setattr(start, "UP_WITHIN_SEC", 0.001)
+    with pytest.raises(TimeoutError, match="did not come up"):
+        _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+
+
+def test_once_its_process_attached_the_agent_has_the_server_s_time_to_come_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restoring a long session may outlast the wait for its ``Hello``."""
+    client = _Server(version=1)
+    client.answer = _attached("starting")
+    client.frames = [Opened(), ProcessLine(process=_attached()), _STATE]
+    monkeypatch.setattr(start, "_ATTACHED_SEC", 1.0)
+    monkeypatch.setattr(start, "UP_WITHIN_SEC", 100.0)
+    ahead: list[float] = []
+    wait = start._next_frame
+
+    def timed(
+        frames: queue.Queue[ViewerFrame | ClientError],
+        *,
+        deadline: float,
+        within: float,
+    ) -> ViewerFrame:
+        ahead.append(deadline - time.monotonic())
+        return wait(frames, deadline=deadline, within=within)
+
+    monkeypatch.setattr(start, "_next_frame", timed)
+
+    assert start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
+    assert [left <= 1.0 for left in ahead] == [True, True, False]
+    assert 99.0 < ahead[-1] <= 100.0
+
+
+class _Read(_Server):
+    """A server whose ``GET`` of the process answers ``read``, or refuses."""
+
+    def __init__(self, read: AgentProcess | ClientError) -> None:
+        super().__init__(version=1)
+        self.read = read
+
+    @override
+    def read_process(self, session_id: UUID) -> AgentProcess | None:
+        assert session_id == _SESSION
+        if isinstance(self.read, ClientError):
+            raise self.read
+        return self.read
+
+
+@pytest.mark.parametrize(
+    ("read", "why"),
+    [
+        (
+            _attached("detached").model_copy(update={"output": "Error: no 'x'\n"}),
+            "Error: no 'x'",
+        ),
+        # Its way back started already: the server's process is no longer this one.
+        (
+            _attached(process=UUID(int=99)).model_copy(update={"output": "Error: no"}),
+            "it crashed",
+        ),
+        (ClientError("GET process: 503"), "it crashed"),
+    ],
+    ids=["its own output", "another process's", "unread"],
+)
+def test_a_start_that_failed_says_its_agent_s_error_when_the_server_still_holds_it(
+    read: AgentProcess | ClientError,
+    why: str,
+) -> None:
+    client = _Read(read)
+    client.answer = _attached("starting")
+    client.frames = [
+        Opened(),
+        ProcessLine(process=_attached()),
+        ProcessLine(process=_attached("detached")),
+    ]
+    with pytest.raises(ClientError, match=f"^the process did not start: {why}$"):
+        _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
 
 
 @pytest.mark.parametrize("state", ["starting", "detached"])
@@ -80,7 +239,7 @@ def test_attachment_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     client.answer = _attached("starting")
     client.frames = [Opened()]
     monkeypatch.setattr(start, "_ATTACHED_SEC", 0.001)
-    with pytest.raises(TimeoutError, match=r"did not attach within 0\.001 s"):
+    with pytest.raises(TimeoutError, match=r"did not come up within 0\.001 s"):
         _ = start.started_process(client, session_id=_SESSION, spec=ProcessSpec())
     assert len(client.started) == 1
 
@@ -89,7 +248,7 @@ class _BlockingLines(_Server):
     def __init__(self) -> None:
         super().__init__(version=1)
         self.answer = _attached("starting")
-        self.frames = [Opened(), ProcessLine(process=_attached())]
+        self.frames = [Opened(), ProcessLine(process=_attached()), _STATE]
         self.start_failure: ClientError | None = None
         self.stream_closed = threading.Event()
         self.worker: threading.Thread | None = None

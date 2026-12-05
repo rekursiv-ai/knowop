@@ -32,7 +32,7 @@ tab has is refused before a session opens, and a named run whose chat cannot be
 placed exits 1. An unnamed one that cannot be placed runs unplaced.
 
 Exit codes: 0 after a stop, its time limit, a screen's quit or a ``/quit``, and
-once a daemon's start attaches; 1 for a start error, a refused key, a revoked host or
+once a daemon's start has its agent up; 1 for a start error, a refused key, a revoked host or
 a session that is gone; 2 for a refused command; 3 when another process holds the
 session, continued it elsewhere, or holds its journal; 4 when a daemon's start went
 10 minutes without its socket; 130 on Ctrl+C or SIGTERM. An action exits as sagent's
@@ -397,101 +397,48 @@ async def serve(
       code: The exit code, as the module's docstring lists them.
 
     """
-    try:
-        choice = await asyncio.to_thread(
-            _journal,
-            client,
-            session_id,
-            offered=_offered(args),
-        )
-    except (
-        ClientError,
-        NotResumableError,
-        LossyConversionError,
-        UnknownProviderError,
-    ) as error:
-        sys.stderr.write(f"Error: {error}\n")
-        return 1
-    # The skill folders a remote agent's service names, merged into its user's, which
-    # sagent loads.
-    named = os.environ.get(SKILL_DIRS)
-    if named is not None:
-        _ = merged(
-            (Path(each) for each in named.split(os.pathsep) if each),
-            into=data_dir() / "rekursiv-ai" / "sagent" / "skills",
-        )
-    flags, given = parse_flags([*args, "--session", str(choice.path)])
-    # A setting sagent is given applies over the one a session stood on, so the
-    # default is set for a session with no records yet alone: given at each start,
-    # it would undo a person's ``/model`` at every restart. A flag naming the model
-    # or the effort is the person's own choice, and wins.
-    fresh = not (choice.start or choice.restored) and not any(
-        name == "model" or name.endswith("effort") for name, _ in given
-    )
     hello = Hello(process_id=process_id, version=knowop_version(), host=host)
-    # Each tool the agent runs here inherits it: ``knowop watch-pr`` and ``knowop
-    # session`` read the session from it. A host's daemon strips every ``TRAX_*`` from
-    # the tools it runs for another host's agent, which asks ``session.self`` instead.
-    os.environ["TRAX_SESSION"] = str(session_id)
-    canvas = CanvasTools(
-        client,
-        canvas_id=canvas_from_env(os.environ),
-        settings=await _agent_settings(client),
-    )
-    user = await asyncio.to_thread(session_user, client, session_id, tui=tui)
     try:
-        # Built before its ``Hello``: a start that cannot build its agent ends before
-        # the server reads it as up, so a move to it is undone. What the agent says
-        # while the socket dials reaches no viewer; its state goes up with the socket.
-        async with opened(
-            flags,
-            given=given,
-            interactive=tui,
-            user=user,
-            use_daemon=not remote,
-            tools=agent_tools(
-                canvas,
-                KnowOpTools(
-                    client,
-                    session_id=session_id,
-                    records=Records(
-                        client.base_url,
-                        api_key=records_key or client.api_key,
-                    ),
-                ),
-            ),
-        ) as o:
-            if fresh:
-                effort_default(o.agent)
-            async with SessionSocket(
-                client,
+        # Read here, before the server hears of it: a flag naming no provider fails as
+        # soon as it is read.
+        offered = _offered(args)
+        # Said before the restore: a long session's, with its agents', may take
+        # minutes, and the server gives up on a start that has said nothing. It counts
+        # the agent up once it says what it does, so a start that cannot restore or
+        # build it is still undone.
+        async with SessionSocket(
+            client,
+            session_id=session_id,
+            hello=hello,
+            give_up_sec=None if tui else _GIVE_UP_SEC,
+        ) as socket:
+            sys.stdout.write(f"{session_id}\n")
+            sys.stdout.flush()
+            ended = await _restored_live(
+                args,
+                offered=offered,
+                socket=socket,
                 session_id=session_id,
-                hello=hello,
-                give_up_sec=None if tui else _GIVE_UP_SEC,
-            ) as socket:
-                sys.stdout.write(f"{session_id}\n")
-                sys.stdout.flush()
-                ended = await _live(
-                    o,
-                    socket=socket,
-                    client=client,
-                    session_id=session_id,
-                    choice=choice,
-                    host=host,
-                    tui=tui,
-                    history=flags.history,
-                    time_limit=time_limit,
-                    allowed=REMOTE_AGENT if remote else None,
-                    remote=remote,
-                    canvas=canvas,
-                )
+                client=client,
+                tui=tui,
+                host=host,
+                time_limit=time_limit,
+                remote=remote,
+                records_key=records_key,
+            )
     except SocketClosedError as closed:
         sys.stderr.write(f"Error: {closed.reason}\n")
         return _EXITS[closed.code]
     except JournalInUseError as error:
         sys.stderr.write(f"Error: {error}\n")
         return 3
-    except (StartError, ClientError) as error:
+    except (
+        StartError,
+        ClientError,
+        NotResumableError,
+        LossyConversionError,
+        UnknownProviderError,
+    ) as error:
         sys.stderr.write(f"Error: {error}\n")
         return 1
     if ended.reason:
@@ -916,6 +863,80 @@ async def _within_signals(served: Awaitable[int]) -> int:
     """Await ``served`` with the first SIGINT or SIGTERM cancelling it."""
     with signals():
         return await served
+
+
+async def _restored_live(
+    args: Sequence[str],
+    *,
+    offered: Sequence[str],
+    socket: SessionSocket,
+    session_id: UUID,
+    client: ServeClient,
+    tui: bool,
+    host: str,
+    time_limit: timedelta | None,
+    remote: bool,
+    records_key: str,
+) -> Ended:
+    """Restore the session's journal, build its agent, and run it live until it ends."""
+    choice = await asyncio.to_thread(_journal, client, session_id, offered=offered)
+    # The skill folders a remote agent's service names, merged into its user's, which
+    # sagent loads.
+    named = os.environ.get(SKILL_DIRS)
+    if named is not None:
+        _ = merged(
+            (Path(each) for each in named.split(os.pathsep) if each),
+            into=data_dir() / "rekursiv-ai" / "sagent" / "skills",
+        )
+    flags, given = parse_flags([*args, "--session", str(choice.path)])
+    # A setting sagent is given applies over the one a session stood on, so the
+    # default is set for a session with no records yet alone: given at each start,
+    # it would undo a person's ``/model`` at every restart. A flag naming the model
+    # or the effort is the person's own choice, and wins.
+    fresh = not (choice.start or choice.restored) and not any(
+        name == "model" or name.endswith("effort") for name, _ in given
+    )
+    # Each tool the agent runs here inherits it: ``knowop watch-pr`` and ``knowop
+    # session`` read the session from it. A host's daemon strips every ``TRAX_*`` from
+    # the tools it runs for another host's agent, which asks ``session.self`` instead.
+    os.environ["TRAX_SESSION"] = str(session_id)
+    canvas = CanvasTools(
+        client,
+        canvas_id=canvas_from_env(os.environ),
+        settings=await _agent_settings(client),
+    )
+    user = await asyncio.to_thread(session_user, client, session_id, tui=tui)
+    async with opened(
+        flags,
+        given=given,
+        interactive=tui,
+        user=user,
+        use_daemon=not remote,
+        tools=agent_tools(
+            canvas,
+            KnowOpTools(
+                client,
+                session_id=session_id,
+                records=Records(client.base_url, api_key=records_key or client.api_key),
+            ),
+        ),
+    ) as o:
+        if fresh:
+            effort_default(o.agent)
+        return await _live(
+            o,
+            socket=socket,
+            client=client,
+            session_id=session_id,
+            choice=choice,
+            host=host,
+            tui=tui,
+            history=flags.history,
+            time_limit=time_limit,
+            allowed=REMOTE_AGENT if remote else None,
+            remote=remote,
+            canvas=canvas,
+        )
 
 
 def _journal(
@@ -1412,10 +1433,12 @@ def _name_taken(client: Client, *, name: str, session: UUID | None) -> bool:
     return False
 
 
-# Placed once its agent is up, so a host that refuses it leaves no tab, nor a name
-# taken. Only this computer's daemon starts in a checkout this process can read
-# (``checkout``); another host's is there, and this one's would place it by the wrong
-# branch.
+# A new session is placed once its agent is up, so a host that refuses it leaves no
+# tab, nor a name taken. A session continued is placed first: a move stops the agent
+# whose tool runs this command, and the command with it, before the start comes up;
+# its chat's tab, which a person may have closed, then shows how the start went. Only
+# this computer's daemon starts in a checkout this process can read (``checkout``);
+# another host's is there, and this one's would place it by the wrong branch.
 def _placed_on(
     client: Client,
     flags: Flags,
@@ -1426,7 +1449,16 @@ def _placed_on(
     cwd: str,
     checkout: Path | None,
 ) -> int:
-    """Start the session through ``host``'s daemon, then place it; return its code."""
+    """Start the session through ``host``'s daemon and place it; return its code."""
+    continued = flags.session is not None
+    if continued and _placed_misnamed(
+        client,
+        flags,
+        session_id=session_id,
+        checkout=checkout,
+    ):
+        sys.stderr.write(f"Error: the chat could not be named {flags.name!r}\n")
+        return 1
     started = _started_on(
         client,
         flags,
@@ -1435,8 +1467,24 @@ def _placed_on(
         host=host,
         cwd=cwd,
     )
-    if started:
+    if started or continued:
         return started
+    if _placed_misnamed(client, flags, session_id=session_id, checkout=checkout):
+        sys.stderr.write(
+            f"Error: its agent runs, but the chat could not be named {flags.name!r}\n",
+        )
+        return 1
+    return 0
+
+
+def _placed_misnamed(
+    client: Client,
+    flags: Flags,
+    *,
+    session_id: UUID,
+    checkout: Path | None,
+) -> bool:
+    """Place the session's chat; return whether the name ``--name`` asked for was not."""
     placement = place_run(
         client,
         session_id=session_id,
@@ -1444,12 +1492,7 @@ def _placed_on(
         cwd=checkout,
         name=flags.name or "",
     )
-    if flags.name is not None and placement is None:
-        sys.stderr.write(
-            f"Error: its agent runs, but the chat could not be named {flags.name!r}\n",
-        )
-        return 1
-    return 0
+    return flags.name is not None and placement is None
 
 
 def _started_on(
@@ -1461,7 +1504,7 @@ def _started_on(
     host: str,
     cwd: str,
 ) -> int:
-    """Start the session through ``host``'s daemon in ``cwd``; return once it attaches."""
+    """Start the session through ``host``'s daemon in ``cwd``; return once its agent is up."""
     try:
         _ = started_process(
             client,

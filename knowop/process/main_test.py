@@ -91,7 +91,9 @@ from trackinizer.wire.wire_session_ir import ManifestBody, PartBody, RecordBody
 from trackinizer.wire.wire_session_relay import (
     SESSION_PROCESS_WS_PATH,
     STALE_PART,
+    UP_WITHIN_SEC,
     AgentProcess,
+    AgentState,
     Hello,
     Input,
     Opened,
@@ -196,6 +198,10 @@ _CANVAS_ON: Final = UUID(int=16)
 _PNG: Final = b"\x89PNG\r\n\x1a\n"
 _PNG_B64: Final = base64.b64encode(_PNG).decode()
 _CHECKOUT: Final = GitRef(origin="https://github.com/o/r.git", branch="main")
+_STATE: Final = StateLine(
+    state=AgentState.model_validate({"line": "", "busy": False, "since": _AT}),
+)
+"""What an agent says it does once it is built: its first word, and its start's end."""
 
 
 @dataclass(slots=True, kw_only=True)
@@ -329,6 +335,11 @@ def _is(kind: str, *, event: str = "") -> Callable[[dict[str, object]], bool]:
         return frame["type"] == kind and event in ("", frame.get("kind"))
 
     return wanted
+
+
+def _kind(frame: str) -> object:
+    """Return what a frame the process sent is, as its ``type`` says."""
+    return cast("dict[str, object]", json.loads(frame))["type"]
 
 
 @contextlib.asynccontextmanager
@@ -778,11 +789,14 @@ async def _serving(
     remote: bool = False,
     host: str = _HOST,
     process_id: UUID = _PROCESS,
+    records_key: str = "",
 ) -> AsyncGenerator[tuple[asyncio.Task[int], _Server]]:
     """Run ``serve`` in a task against ``relay``; yield it and the fake server."""
     server = server if server is not None else _Server(version=1)
     server.base_url = f"http://127.0.0.1:{relay.port}"
-    run = partial(serve, remote=True) if remote else serve
+    # Each unnamed unless asked for, so ``serve``'s own default is the one taken.
+    keyed = partial(serve, records_key=records_key) if records_key else serve
+    run = partial(keyed, remote=True) if remote else keyed
     with server:
         task = asyncio.create_task(
             run(
@@ -830,22 +844,29 @@ async def test_a_headless_run_says_hello_and_prints_its_session_first(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("opened")
+@pytest.mark.parametrize("records_key", ["", "foreground-records-key"])
 async def test_its_knowop_tool_acts_for_its_session_and_runs_trax_under_its_key(
     monkeypatch: pytest.MonkeyPatch,
+    records_key: str,
 ) -> None:
-    """KnowOp acts over the process's client for its session; trax runs with its key."""
+    """KnowOp acts over the process's client for its session; trax runs with its key,
+    or the separate one a run at a screen holds for its record tools.
+    """
     knowops: list[tuple[object, UUID | None, Records]] = []
     reads: list[tuple[str, str, Records]] = []
     monkeypatch.setattr(main_module, "KnowOpTools", partial(_knowop_tools, knowops))
     monkeypatch.setattr(main_module, "Records", partial(_made_records, reads))
 
-    async with _relayed() as relay, _serving(relay) as (task, server):
+    async with (
+        _relayed() as relay,
+        _serving(relay, records_key=records_key) as (task, server),
+    ):
         _ = await relay.seen(_is("hello"))
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
     assert [(base_url, key) for base_url, key, _ in reads] == [
-        (server.base_url, server.api_key),
+        (server.base_url, records_key or server.api_key),
     ]
     assert knowops == [(server, _SESSION, reads[0][2])]
 
@@ -2845,7 +2866,7 @@ async def test_a_refused_key_exits_1_before_any_agent_is_built(
     opened: _Opened,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its first read of the session, before the build, is refused with the key."""
+    """Its first read of the session, after its ``Hello``, is refused with the key."""
 
     def refused(*args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -2857,7 +2878,32 @@ async def test_a_refused_key_exits_1_before_any_agent_is_built(
 
     assert code == 1
     assert opened.flags == []
-    assert relay.connections == []
+    assert [[_kind(frame) for frame in frames] for frames in relay.connections] == [
+        ["hello"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_run_says_hello_before_it_restores_its_session(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore may take minutes, and a start the server heard nothing of is dead."""
+    hello_heard = threading.Event()
+
+    def restoring(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        assert hello_heard.wait(5), "the restore ran before the Hello"
+        raise NotResumableError("restored after its Hello")
+
+    monkeypatch.setattr(main_module, "session_journal", restoring)
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("hello"))
+        hello_heard.set()
+        code = await _exited(task)
+
+    assert code == 1
+    assert opened.flags == []
 
 
 @pytest.mark.asyncio
@@ -2934,8 +2980,10 @@ async def test_a_start_error_exits_1_and_a_journal_held_elsewhere_exits_3(
 
     assert code == exit_code
     assert str(raised) in capsys.readouterr().err
-    # Never said ``Hello``: the server reads its start as failed, not as running.
-    assert relay.connections == []
+    # Said ``Hello`` and nothing of its agent: the server reads its start as failed.
+    assert [[_kind(frame) for frame in frames] for frames in relay.connections] == [
+        ["hello"],
+    ]
 
 
 @pytest.mark.asyncio
@@ -3283,6 +3331,11 @@ def _attached(state: str = "attached", *, process: UUID = _PROCESS) -> AgentProc
     )
 
 
+def _serving_opened() -> Opened:
+    """Return a stream's first frame on a session whose agent ``_attached`` serves, up."""
+    return Opened(process=_attached(), state=_STATE.state)
+
+
 @dataclass(slots=True, kw_only=True)
 class _Served:
     """``serve``, recording how ``main`` called it."""
@@ -3405,7 +3458,7 @@ def test_a_named_run_places_its_chat_by_that_name(
     git: dict[str, str] | None,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
     server.canvases = [{"name": "Paper review"}, {"name": "paper review 2"}]
 
     assert main([*argv, "--name", " paper review "], profile=_PROFILE) == 0
@@ -3449,7 +3502,7 @@ def test_a_named_run_on_a_host_whose_chat_cannot_be_placed_exits_1_as_its_agent_
     """Placed once its agent is up: the agent runs on, unnamed."""
     server.place_refused = True
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert main([*argv, "--name", "paper review"], profile=_PROFILE) == 1
 
@@ -3460,13 +3513,57 @@ def test_a_named_run_on_a_host_whose_chat_cannot_be_placed_exits_1_as_its_agent_
     assert len(server.placed) == 1
 
 
+def test_a_continued_session_on_a_host_is_placed_before_its_start_failed_or_not(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move stops the agent whose tool runs it, and this command with it, so its
+    chat's tab, which a person may have closed, opens first; a failure shows in it.
+    """
+    server.answer = _attached("detached")
+    server.frames = [_serving_opened()]
+    placed_when: list[int] = []
+    start = _Server.start_process
+
+    def started(self: _Server, session_id: UUID, spec: ProcessSpec) -> AgentProcess:
+        placed_when.append(len(self.placed))
+        return start(self, session_id, spec)
+
+    monkeypatch.setattr(_Server, "start_process", started)
+
+    assert main(["--session", str(_SESSION), "--on", "vm"], profile=_PROFILE) == 1
+
+    assert placed_when == [1]
+    assert [path for path, _ in server.placed] == [f"/api/sessions/{_SESSION}/place"]
+    assert "the process did not start: it crashed" in capsys.readouterr().err
+
+
+def test_a_continued_session_whose_chat_cannot_be_named_is_not_started_on_a_host(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server.place_refused = True
+
+    code = main(
+        ["--session", str(_SESSION), "--on", "vm", "--name", "paper review"],
+        profile=_PROFILE,
+    )
+
+    assert code == 1
+    assert capsys.readouterr().err.endswith(
+        "Error: the chat could not be named 'paper review'\n",
+    )
+    assert server.started == []
+
+
 def test_an_unnamed_run_on_a_host_that_cannot_be_placed_starts_unplaced(
     server: _Server,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     server.place_refused = True
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert main(["--on", "vm"], profile=_PROFILE) == 0
 
@@ -3601,7 +3698,7 @@ def test_a_run_with_no_screen_starts_through_this_computers_daemon(
     monkeypatch.setattr(stdin, "isatty", lambda: isatty)
     monkeypatch.setattr("sys.stdin", stdin)
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert main([*argv, "--", "--model", "opus"], profile=_PROFILE) == 0
 
@@ -3622,7 +3719,7 @@ def test_a_run_with_no_screen_starts_in_the_folder_cwd_names(
     tmp_path: Path,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
     checked: list[Path] = []
 
     def checkout(cwd: Path) -> None:
@@ -3642,7 +3739,7 @@ def test_a_session_named_with_no_screen_continues_through_this_computers_daemon(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert main(["--session", str(_SESSION), "--headless"], profile=_PROFILE) == 0
 
@@ -3946,27 +4043,39 @@ def test_ctrl_c_or_sigterm_exits_130(
 @pytest.mark.parametrize(
     "case",
     [
-        (_attached(), [], ""),
+        (_attached(), [_serving_opened()], ""),
         (
             _attached("starting"),
             [
+                Opened(),
                 ProcessLine(process=_attached("detached", process=uuid4())),
                 ProcessLine(process=_attached()),
+                _STATE,
             ],
             "",
         ),
         (
             _attached("starting"),
-            [ProcessLine(process=_attached("detached"))],
+            [Opened(), ProcessLine(process=_attached("detached"))],
+            "Error: the process did not start: it crashed\n",
+        ),
+        # A client older than build-before-``Hello``: it attaches, then cannot build.
+        (
+            _attached("starting"),
+            [
+                Opened(),
+                ProcessLine(process=_attached()),
+                ProcessLine(process=_attached("detached")),
+            ],
             "Error: the process did not start: it crashed\n",
         ),
         (
             _attached("starting"),
-            [],
-            "Error: the process did not attach within 0.05 s\n",
+            [Opened(), ProcessLine(process=_attached())],
+            "Error: the agent did not come up within 0.05 s\n",
         ),
     ],
-    ids=["attached-at-once", "attached-later", "detached", "never"],
+    ids=["up-at-once", "up-later", "detached", "detached-after-hello", "never"],
 )
 def test_on_starts_it_through_a_daemon_and_waits_for_it_to_attach(
     server: _Server,
@@ -3977,8 +4086,9 @@ def test_on_starts_it_through_a_daemon_and_waits_for_it_to_attach(
     answer, frames, said = case
     exit_code = 1 if said else 0
     monkeypatch.setattr(start, "_ATTACHED_SEC", 0.05)
+    monkeypatch.setattr(start, "UP_WITHIN_SEC", 0.05)
     server.answer = answer
-    server.frames = [Opened(), *frames]
+    server.frames = frames
 
     code = main(
         [
@@ -4023,7 +4133,7 @@ def test_on_with_no_name_starts_it_where_the_server_runs_agents(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert main(["--on"], profile=_PROFILE) == 0
     assert server.started == [ProcessSpec()]
@@ -4056,30 +4166,35 @@ def test_on_waits_for_each_frame_until_a_deadline_ahead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server.answer = _attached("starting")
-    server.frames = [Opened(), ProcessLine(process=_attached())]
-    ahead: list[float] = []
+    server.frames = [Opened(), ProcessLine(process=_attached()), _STATE]
+    ahead: list[tuple[float, float]] = []
     wait = start._next_frame
 
     def timed(
         frames: queue.Queue[ViewerFrame | ClientError],
         *,
         deadline: float,
+        within: float,
     ) -> ViewerFrame:
-        ahead.append(deadline - time.monotonic())
-        return wait(frames, deadline=deadline)
+        ahead.append((deadline - time.monotonic(), within))
+        return wait(frames, deadline=deadline, within=within)
 
     monkeypatch.setattr(start, "_next_frame", timed)
 
     assert main(["--on"], profile=_PROFILE) == 0
-    assert len(ahead) == 2
-    assert all(0 < left <= start._ATTACHED_SEC for left in ahead)
+    assert [within for _, within in ahead] == [
+        start._ATTACHED_SEC,
+        start._ATTACHED_SEC,
+        UP_WITHIN_SEC,
+    ]
+    assert all(0 < left <= within for left, within in ahead)
 
 
 def test_the_servers_agents_take_a_time_limit_and_a_campaign_leads_flags(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert (
         main(
@@ -4097,7 +4212,7 @@ def test_on_hands_the_time_limit_to_the_process_it_starts_as_its_own_flag(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [Opened()]
+    server.frames = [_serving_opened()]
 
     assert (
         main(["--on", "vm", "--time", "90", "--", "--model", "opus"], profile=_PROFILE)
