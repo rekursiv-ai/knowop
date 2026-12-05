@@ -1093,7 +1093,6 @@ async def _live(
                 api_key=client.api_key,
                 remote=o.remote,
                 keep=o.links,
-                own_host=host,
             ) as hosts,
             relay,
             delivering(

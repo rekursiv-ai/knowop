@@ -290,7 +290,6 @@ async def _follower(
     wait_sec: float = 3600,
     retry_sec: float = 3600,
     keep: Sequence[Link] = (),
-    own_host: str = "",
 ) -> AsyncGenerator[HostFollower]:
     follower = HostFollower(
         HostFollower.Config(wait_sec=wait_sec, retry_sec=retry_sec),
@@ -299,7 +298,6 @@ async def _follower(
         api_key="process-key",
         remote=remote,
         keep=keep,
-        own_host=own_host,
     )
     try:
         async with follower:
@@ -318,7 +316,6 @@ async def test_a_follower_not_yet_opened_offers_no_host() -> None:
             url="https://relay.example",
             api_key="process-key",
             remote=remote,
-            own_host="",
         )
 
         assert follower.unconnected == {}
@@ -442,13 +439,30 @@ async def test_sagents_own_links_are_kept_beside_the_hosts_and_through_a_refusal
 
 
 @pytest.mark.asyncio
-async def test_the_host_the_agent_runs_on_is_left_to_its_local_link() -> None:
+async def test_the_host_the_agent_runs_on_still_answers_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child told only RemoteTool keeps its host when its session moves onto it."""
     client = _Client(hosts=[_host("gx10"), _host("laptop")])
+    # The session runs on ``laptop``, whose local link serves no tools.
+    own = Link(dial=_never_answered, name="local", where="local", tools=())
     async with (
-        RemoteSession([]) as remote,
-        _follower(client, remote, own_host="laptop") as follower,
+        _daemons(monkeypatch, "laptop", answer=True) as daemons,
+        RemoteSession([], retry_sec=0.01) as remote,
+        _follower(client, remote, keep=[own]) as follower,
     ):
+        tool = follower.tool(RemoteTool(remote=remote))
+        ran = await tool.call(
+            ToolContext(),
+            {
+                "endpoint": "laptop",
+                "tool": "Bash",
+                "arguments": {"command": "hostname"},
+            },
+        ).result
+
         assert list(follower.unconnected) == ["gx10"]
+        assert (ran.text(), list(daemons.calls)) == ("laptop\n", ["laptop"])
 
 
 @pytest.mark.asyncio
