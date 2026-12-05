@@ -15,7 +15,7 @@ sagent or trackinizer predates those APIs serves no tools.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, override
 
@@ -169,10 +169,15 @@ async def scrubbed_host(tools: Sequence[str], directory: Path) -> Host:
 
     """
     unset = [word for name in scrubbed_names() for word in ("-u", name)]
+    command = (
+        (*sagent_server.HOST_COMMAND[:-1], f"{__package__}.media_worker")
+        if "Media" in tools
+        else sagent_server.HOST_COMMAND
+    )
     return await sagent_server.child_host(
         tools,
         directory,
-        command=("/usr/bin/env", *unset, *sagent_server.HOST_COMMAND),
+        command=("/usr/bin/env", *unset, *command),
     )
 
 
@@ -381,6 +386,7 @@ class ToolServing:
                     "PaperDetails",
                     "PaperAuthor",
                     "PaperFetch",
+                    "Media",
                 ),
                 start_host=self._permits.start_host,
             )
@@ -416,6 +422,11 @@ def _relay_server_type() -> type[Server]:
             writer: asyncio.StreamWriter,
             grant: strings.Grant | None,
         ) -> _Session | None:
+            if isinstance(hello, wire.Hello) and hello.tools is None:
+                hello = replace(
+                    hello,
+                    tools=tuple(name for name in self._config.tools if name != "Media"),
+                )
             try:
                 return await super()._admit(
                     hello,

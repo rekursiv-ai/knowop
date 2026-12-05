@@ -56,6 +56,7 @@ dependencies = [
     # server. `Server.adopt`, which serves a pipe the relay dialed, is unreleased;
     # until it is, `can_serve` turns tools off.
     "sagent>=0.2.3",
+    "wesearch>=0.1.15",
     # serialization; 0.3.3 adds `to_plain(target=...)` and `json_dumps(target=...)`.
     # 0.4.1 leaves dataclass fields at their defaults out of trees.
     "treekle>=0.4.1",
@@ -606,7 +607,6 @@ runtime-evaluated-decorators = [
 "math.sqrt".msg = "Operators over functions: write `x**0.5` (STYLE.md Code Style)."
 "math.pow".msg = "Operators over functions: write `x**y` (STYLE.md Code Style)."
 "os.environ.setdefault".msg = "Assign, never setdefault: a deferred default writes a different tree per caller (AGENTS.md Provisioned Paths)."
-"pathlib.Path.home".msg = "Per-user paths go through trackinizer.lib.userdirs (XDG base directories)."
 
 [tool.ruff.lint.isort]
 case-sensitive = false

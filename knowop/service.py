@@ -488,7 +488,7 @@ def here(
     if sys.platform == "darwin":
         return Services(
             manager="launchd",
-            folder=Path.home() / "Library" / "LaunchAgents",  # noqa: TID251 -- vendor fixed path, not ours (AGENTS.md rule 3)  # house-ignore[xdg-literal] -- launchd reads a user's agents from this fixed folder (AGENTS.md rule 3).
+            folder=Path.home() / "Library" / "LaunchAgents",
             run=run,
             menubar_problem=menubar.problem,
             set_icon=menubar.set_icon,
