@@ -1258,7 +1258,11 @@ async def test_a_viewer_of_a_starting_process_sees_the_agents_first_idle(
     *,
     continued: bool,
 ) -> None:
-    """The agent runs from the moment it opens: what it says first reaches a viewer."""
+    """The agent runs before its socket is up: the state it went idle in goes up with it.
+
+    Chat reads a process's idleness from its state alone; a line said before the
+    socket is up is dropped, as one said while it is down.
+    """
     if continued:
         # Answered, as a stopped session's journal ends: the agent waits for a line.
         opened.history = [
@@ -1266,11 +1270,13 @@ async def test_a_viewer_of_a_starting_process_sees_the_agents_first_idle(
             AssistantMessage(content="b"),
         ]
     async with _relayed() as relay, _serving(relay) as (task, _):
-        idle = await relay.seen(_is("event", event="AgentIdle"))
+        state = StateLine.model_validate(await relay.seen(_is("state"))).state
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
-    assert idle["kind"] == "AgentIdle"
+    assert state.busy is False
+    # Said ahead of anything else: the server reads the process as up from it on.
+    assert json.loads(relay.connections[0][0])["type"] == "hello"
 
 
 @pytest.mark.asyncio
@@ -2832,14 +2838,34 @@ async def test_a_headless_process_without_its_socket_too_long_exits_4(
 
 
 @pytest.mark.asyncio
-async def test_a_refused_key_exits_1_before_any_agent_is_built(opened: _Opened) -> None:
+async def test_a_refused_key_exits_1_before_any_agent_is_built(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its first read of the session, before the build, is refused with the key."""
+
+    def refused(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise ClientError("no", status_code=401)
+
+    monkeypatch.setattr(main_module, "session_journal", refused)
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        code = await _exited(task)
+
+    assert code == 1
+    assert opened.flags == []
+    assert relay.connections == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_its_socket_refuses_exits_1(opened: _Opened) -> None:
     async with _relayed() as relay:
         relay.refusing = HTTPStatus.UNAUTHORIZED
         async with _serving(relay) as (task, _):
             code = await _exited(task)
 
     assert code == 1
-    assert opened.flags == []
+    del opened
 
 
 @pytest.mark.asyncio
@@ -2905,6 +2931,8 @@ async def test_a_start_error_exits_1_and_a_journal_held_elsewhere_exits_3(
 
     assert code == exit_code
     assert str(raised) in capsys.readouterr().err
+    # Never said ``Hello``: the server reads its start as failed, not as running.
+    assert relay.connections == []
 
 
 @pytest.mark.asyncio

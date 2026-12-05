@@ -423,31 +423,34 @@ async def serve(
     )
     user = await asyncio.to_thread(session_user, client, session_id, tui=tui)
     try:
-        async with SessionSocket(
-            client,
-            session_id=session_id,
-            hello=hello,
-            give_up_sec=None if tui else _GIVE_UP_SEC,
-        ) as socket:
-            sys.stdout.write(f"{session_id}\n")
-            sys.stdout.flush()
-            async with opened(
-                flags,
-                given=given,
-                interactive=tui,
-                user=user,
-                use_daemon=not remote,
-                tools=agent_tools(
-                    canvas,
-                    KnowOpTools(
-                        client,
-                        session_id=session_id,
-                        records=Records(client.base_url, api_key=client.api_key),
-                    ),
+        # Built before its ``Hello``: a start that cannot build its agent ends before
+        # the server reads it as up, so a move to it is undone. What the agent says
+        # while the socket dials reaches no viewer; its state goes up with the socket.
+        async with opened(
+            flags,
+            given=given,
+            interactive=tui,
+            user=user,
+            use_daemon=not remote,
+            tools=agent_tools(
+                canvas,
+                KnowOpTools(
+                    client,
+                    session_id=session_id,
+                    records=Records(client.base_url, api_key=client.api_key),
                 ),
-            ) as o:
-                if fresh:
-                    effort_default(o.agent)
+            ),
+        ) as o:
+            if fresh:
+                effort_default(o.agent)
+            async with SessionSocket(
+                client,
+                session_id=session_id,
+                hello=hello,
+                give_up_sec=None if tui else _GIVE_UP_SEC,
+            ) as socket:
+                sys.stdout.write(f"{session_id}\n")
+                sys.stdout.flush()
                 ended = await _live(
                     o,
                     socket=socket,
