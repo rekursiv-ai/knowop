@@ -2758,7 +2758,7 @@ async def test_hosts_are_followed_on_the_processs_own_server_and_key_beside_its_
 
     [given] = followed
     assert (given["url"], given["api_key"]) == (server.base_url, server.api_key)
-    assert (given["keep"], given["own_host"]) == ((), _HOST)
+    assert given["keep"] == ()
     assert given["remote"] is opened.remote
 
 

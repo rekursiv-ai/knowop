@@ -8,7 +8,8 @@ listing does not redial a kept link. Losing access removes it and ends pending c
 
 ``set_links`` replaces the whole set, so the links sagent built itself, this machine's
 and each saved host's, are passed in as ``keep`` and set again with every listing.
-The host the agent runs on is left out of the listing: its local link reaches it.
+The host the agent runs on is listed too: this machine's local link carries messages,
+not tools, and an agent spawned elsewhere reaches its tools by its name.
 
 The follower lists once, then holds a wait on the listing's version, which the server
 moves with each write to the account's hosts, and lists again when it moves. The
@@ -19,7 +20,7 @@ refuses.
 Typical usage example:
 
   async with HostFollower(HostFollower.Config(), client=client, url=url,
-                          api_key=key, remote=remote, keep=links, own_host=host):
+                          api_key=key, remote=remote, keep=links):
       ...
 """
 
@@ -84,7 +85,6 @@ class HostFollower(AsyncResource):
       api_key: The key sent to the server and shown nowhere.
       remote: The session whose links follow the list.
       keep: The links set beside the listed hosts each time: those sagent built.
-      own_host: The host the agent runs on, left out of the listing; empty for none.
 
     """
 
@@ -108,7 +108,6 @@ class HostFollower(AsyncResource):
         api_key: str,
         remote: RemoteSession,
         keep: Sequence[Link] = (),
-        own_host: str,
     ) -> None:
         self.config = config
         self._client = client
@@ -116,7 +115,6 @@ class HostFollower(AsyncResource):
         self._api_key = api_key
         self._remote = remote
         self._keep = tuple(keep)
-        self._own_host = own_host
         self._listed: dict[str, str] = {}
         self._active: set[str] = set()
         self._version: int | None = None
@@ -231,10 +229,7 @@ class HostFollower(AsyncResource):
         self._listed = {
             m.name: m.status
             for m in listed.hosts
-            if m.status != "revoked"
-            and m.confirmed
-            and m.tools
-            and m.name != self._own_host
+            if m.status != "revoked" and m.confirmed and m.tools
         }
         self._active.intersection_update(self._listed)
         self._apply()
