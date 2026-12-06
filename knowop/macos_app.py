@@ -10,7 +10,9 @@ the process it started, and an ``exec`` of knowop's interpreter from there would
 that the interpreter again. So the executable is a copy of an interpreter that runs
 :data:`_KEEP`, which starts the command it is given, passes on what launchd signals and
 exits as it did. The command itself runs as it always has, under its own interpreter.
-No compiler is needed: ``codesign``, which every Mac has, signs the copy ad hoc.
+No compiler is needed: ``codesign``, which every Mac has, signs the copy ad hoc. The
+app carries the knowop icon, which those dialogs and System Settings show beside its
+name.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ import logging
 import plistlib
 import shutil
 import sys
+
+from knowop.menubar import ICON
 
 
 if TYPE_CHECKING:
@@ -105,11 +109,12 @@ def install(app: Path, run: systemd.Run) -> None:
     if not python.is_file():
         _logger.warning("no KnowOp.app: %s is not a file", python)
         return
-    build = hashlib.sha256(python.read_bytes() + _KEEP.encode()).hexdigest()
+    build = hashlib.sha256(python.read_bytes() + _KEEP.encode() + ICON).hexdigest()
     info = plistlib.dumps(
         {
             "CFBundleDisplayName": "KnowOp",
             "CFBundleExecutable": "KnowOp",
+            "CFBundleIconFile": "AppIcon",
             "CFBundleIdentifier": _IDENTIFIER,
             "CFBundleName": "KnowOp",
             "CFBundlePackageType": "APPL",
@@ -136,6 +141,26 @@ def install(app: Path, run: systemd.Run) -> None:
     # ``codesign`` refuses a plain file, and this one points its copy at the library.
     (resources / "pyvenv.cfg").write_text(f"home = {python.parent}\n")
     (staged / "Contents" / "pyvenv.cfg").symlink_to("Resources/pyvenv.cfg")
+    # ``sips``, which every Mac has, draws the SVG at each size an icon file holds.
+    drawing = resources / "AppIcon.svg"
+    drawing.write_bytes(ICON)
+    code, out = run(
+        [
+            "sips",
+            "-s",
+            "format",
+            "icns",
+            "-z",
+            "512",
+            "512",
+            str(drawing),
+            "--out",
+            str(resources / "AppIcon.icns"),
+        ],
+    )
+    drawing.unlink()
+    if code != 0:
+        _logger.warning("KnowOp.app without its icon: sips said %s", out.strip())
     code, out = run(
         [
             "codesign",

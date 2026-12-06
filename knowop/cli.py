@@ -305,9 +305,9 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         "menubar",
         help="show this computer's connects in the macOS menu bar",
         description=(
-            "Show the knowop mark in the macOS menu bar, dimmed while a connect "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
-            "service here is not online, with a menu of each server knowop is logged "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
-            "in to and its hosts. knowop connect starts it at login beside its "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            "Show the knowop mark in the macOS menu bar, with a menu saying whether "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            "this computer is connected, and each server knowop is logged in to and "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            "its hosts. knowop connect starts it at login beside its "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
             "connect services; Quit stops them and it until then."  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
         ),
     )
@@ -892,6 +892,9 @@ class _Login:
     hosts: list[_Host] | None
     """``None`` when the key was refused, or the role may not list hosts."""
 
+    problem: str = ""
+    """Why the server could not be read, as when it is down; empty once it was."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _Status:
@@ -920,16 +923,39 @@ def _status(*, as_json: bool, named: str) -> None:
         echo(json_dumps(report, target=_Status, indent=2))
     else:
         _say_status(report, manager=None if services is None else services.manager)
-    if refused := [each.server for each in logins if each.account is None]:
-        raise ClientError(
+    refused = [e.server for e in logins if e.account is None and not e.problem]
+    reasons = [
+        f"{e.server} could not be read: {e.problem}" for e in logins if e.problem
+    ]
+    if refused:
+        reasons.insert(
+            0,
             "not logged in: "
             + "; ".join(
                 f"{url} refused the key, run knowop login {url}" for url in refused
             ),
         )
+    if reasons:
+        raise ClientError("; ".join(reasons))
 
 
+# One server down, such as a local one stopped, must not hide the others.
 def _login(name: str, profile: Profile) -> _Login:
+    """Return the login ``profile`` holds, or why its server could not be read."""
+    try:
+        return _answered_login(name, profile)
+    except ClientError as error:
+        return _Login(
+            profile=name,
+            server=profile.url,
+            account=None,
+            role=None,
+            hosts=None,
+            problem=str(error),
+        )
+
+
+def _answered_login(name: str, profile: Profile) -> _Login:
     """Return the login ``profile`` holds: its account, role and account's hosts."""
     with Client(profile.url, api_key=profile.api_key) as http:
         if (caller := _caller(http)) is None:
@@ -1008,6 +1034,8 @@ def _say_login(login: _Login) -> None:
     """Print ``login``: its account, role and hosts, once the server accepts it."""
     echo(f"profile: {login.profile}")
     echo(f"server:  {login.server}")
+    if login.problem:
+        echo(f"error:   {login.problem}")
     if login.account is None:
         return
     echo(f"account: {login.account}")

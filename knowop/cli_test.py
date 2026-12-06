@@ -42,7 +42,7 @@ from trackinizer.wire.wire_device import (
     DeviceToken,
     IssuedKey,
 )
-from treekle import json_loads
+from treekle import from_plain, json_loads
 
 import httpx2
 import pytest
@@ -84,6 +84,8 @@ class _Server:
         """Whether the key was revoked: every authenticated route answers 401."""
         self.refuse: dict[str, int] = {}
         """The status each listed path answers with, in place of its answer."""
+        self.unreachable: set[str] = set()
+        """The server hosts that refuse every connection, as a stopped server does."""
         self.hosts = [
             _host("ada-mac", status="online", owner=_EMAIL),
             _host("gpu1", status="offline", owner=_EMAIL),
@@ -107,6 +109,8 @@ class _Server:
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        if request.url.host in self.unreachable:
+            raise httpx2.ConnectError("refused")
         if request.url.path == DEVICE_CODE_PATH:
             self.host = json_loads(request.content, dict[str, object])["host"]
             return httpx2.Response(201, content=_CODE.model_dump_json())
@@ -3474,6 +3478,61 @@ def test_status_shows_every_login_and_names_the_one_whose_key_was_refused(
         "knowop: not logged in: http://127.0.0.1:8790 refused the key, run knowop "
         "login http://127.0.0.1:8790; https://acme.knowop.ai refused the key, run "
         "knowop login https://acme.knowop.ai\n"
+    )
+
+
+def test_status_shows_every_login_when_one_server_does_not_answer(
+    server: _Server,
+    host: _Host,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    del host
+    assert _knowop("login", "acme") == 0
+    assert _knowop("connect", "http://127.0.0.1:8790") == 0
+    server.unreachable = {"127.0.0.1"}
+    capsys.readouterr()
+
+    assert _knowop("status") == 1
+    out, err = capsys.readouterr()
+    assert _knowop("status", "--json") == 1
+
+    failure = "GET /api/me/profile failed: refused"
+    assert out.splitlines()[:4] == [
+        "profile: 127.0.0.1-8790",
+        "server:  http://127.0.0.1:8790",
+        f"error:   {failure}",
+        "",
+    ]
+    assert "account: ada@example.com" in out.splitlines()
+    assert err.endswith(f"knowop: http://127.0.0.1:8790 could not be read: {failure}\n")
+    logins = from_plain(
+        json_loads(capsys.readouterr().out, dict[str, object])["logins"],
+        list[dict[str, object]],
+    )
+    assert [(each["account"], each.get("problem")) for each in logins] == [
+        (None, failure),
+        (_EMAIL, None),
+    ]
+
+
+def test_status_names_a_refused_login_first_then_a_server_that_did_not_answer(
+    server: _Server,
+    host: _Host,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    del host
+    assert _knowop("login", "acme") == 0
+    assert _knowop("connect", "http://127.0.0.1:8790") == 0
+    server.revoked = True
+    server.unreachable = {"127.0.0.1"}
+    capsys.readouterr()
+
+    assert _knowop("status") == 1
+
+    assert capsys.readouterr().err.endswith(
+        f"knowop: not logged in: {_ACME} refused the key, run knowop login {_ACME}; "
+        "http://127.0.0.1:8790 could not be read: GET /api/me/profile failed: "
+        "refused\n",
     )
 
 
