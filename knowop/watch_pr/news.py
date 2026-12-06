@@ -313,7 +313,7 @@ def _failed(
     """Return the lines of a failure's news: what failed, what to do, the checks."""
     head = pull_request.head_sha[:10]
     noun = "check" if len(failures) == 1 else "checks"
-    said = f"{len(failures)} {noun} failed on {pull_request.name} at head {head}."
+    said = f"{len(failures)} {noun} failed on {pull_request.url} at head {head}."
     if audience.to == audience.fixer:
         task = (
             " Auto-fix is on for this pull request: fix the failures, commit, and push "
@@ -345,7 +345,7 @@ def _conflict(pull_request: PullRequest, *, audience: Audience) -> str:
     """Return the line of a merge conflict's news."""
     head = pull_request.head_sha[:10]
     said = (
-        f"{pull_request.name} has merge conflicts with {pull_request.base} at head "
+        f"{pull_request.url} has merge conflicts with {pull_request.base} at head "
         f"{head}."
     )
     if audience.to != audience.fixer:
@@ -362,7 +362,7 @@ def _conflict(pull_request: PullRequest, *, audience: Audience) -> str:
 def _merged(pull_request: PullRequest) -> str:
     """Return the line of a merge's news, the same for every agent."""
     return (
-        f"{pull_request.name} was merged into {pull_request.base} at head "
+        f"{pull_request.url} was merged into {pull_request.base} at head "
         f"{pull_request.head_sha[:10]}. The watch reads it no more, and pushes to "
         f"{pull_request.head} will not reach {pull_request.base}. Tell the person, "
         "and pick up anything that was waiting on this merge."
@@ -374,7 +374,7 @@ def _merged(pull_request: PullRequest) -> str:
 def _ready(pull_request: PullRequest, *, fixing: bool, fixer: str) -> str:
     """Return the line that a passing draft could be marked ready."""
     said = (
-        f"Every check passed on {pull_request.name} at head "
+        f"Every check passed on {pull_request.url} at head "
         f"{pull_request.head_sha[:10]}, and it is still a draft."
     )
     if not fixing:

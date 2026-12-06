@@ -140,13 +140,15 @@ def test_a_failure_waits_for_its_workflows_running_checks_until_the_hold_ends() 
     )
 
 
+# Each line names the pull request by its link, as agents are told to cite one: the
+# `owner/repo#N` lines said was the form agents repeated back to the person.
 def test_the_fixer_is_asked_to_fix_and_quotes_the_checks_as_data() -> None:
     bad = replace(FAILING, failed=("CI / <unit>\u0007\n  x",))
     text = News(kind="failed", failures=bad.failed).text(bad, ALONE)
     lines = text.splitlines()
     assert lines[0] == f'<knowop-autofix pr="{URL}" head="{HEAD[:10]}">'
     assert lines[1] == (
-        f"1 check failed on acme/app#7 at head {HEAD[:10]}. Auto-fix is on for this "
+        f"1 check failed on {URL} at head {HEAD[:10]}. Auto-fix is on for this "
         "pull request: fix the failures, commit, and push to its branch fix-loader "
         f"without asking first. If your HEAD is past {HEAD[:10]}, skip a failure "
         "that a later push already replaced. Read why before you change anything: "
@@ -170,7 +172,7 @@ def test_a_watcher_is_told_who_fixes_and_how_to_take_it_over() -> None:
     text = News(kind="failed", failures=FAILING.failed).text(FAILING, WATCHER)
     lines = text.splitlines()
     assert lines[1] == (
-        f"2 checks failed on acme/app#7 at head {HEAD[:10]}. Auto-fix is on, and "
+        f"2 checks failed on {URL} at head {HEAD[:10]}. Auto-fix is on, and "
         "Agent#1 fixes it: do not push to fix-loader. To help it, or to hand the fix "
         "over, message Agent#1 with AgentSend; to take the fix yourself, run "
         f"`knowop watch-pr fix {URL} --session lead#2`."
@@ -216,7 +218,7 @@ def test_a_conflict_asks_the_fixer_to_merge_the_base_and_the_others_to_hold_off(
     fixer = News(kind="conflict").text(conflicted, ALONE).splitlines()
     assert fixer[0] == f'<knowop-conflict pr="{URL}" head="{HEAD[:10]}">'
     assert fixer[1].startswith(
-        f"acme/app#7 has merge conflicts with main at head {HEAD[:10]}. Auto-fix is on "
+        f"{URL} has merge conflicts with main at head {HEAD[:10]}. Auto-fix is on "
         "for this pull request: bring main into fix-loader,",
     )
     watcher = News(kind="conflict").text(conflicted, WATCHER).splitlines()
@@ -227,7 +229,7 @@ def test_a_conflict_asks_the_fixer_to_merge_the_base_and_the_others_to_hold_off(
 def test_a_merge_is_told_alike_to_every_agent() -> None:
     merged = replace(OPEN, state="MERGED")
     assert News(kind="merged").text(merged, ALONE).splitlines()[1] == (
-        f"acme/app#7 was merged into main at head {HEAD[:10]}. The watch reads it no "
+        f"{URL} was merged into main at head {HEAD[:10]}. The watch reads it no "
         "more, and pushes to fix-loader will not reach main. Tell the person, and pick "
         "up anything that was waiting on this merge."
     )
@@ -237,7 +239,7 @@ def test_a_ready_draft_is_the_fixers_to_mark() -> None:
     draft = replace(OPEN, draft=True)
     fixer = News(kind="ready").text(draft, ALONE).splitlines()
     assert fixer[1] == (
-        f"Every check passed on acme/app#7 at head {HEAD[:10]}, and it is still a "
+        f"Every check passed on {URL} at head {HEAD[:10]}, and it is still a "
         f"draft. Once its work is done, mark it ready for review: `gh pr ready {URL}`. "
         "Until then, leave it a draft."
     )
