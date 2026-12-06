@@ -69,6 +69,7 @@ from sagent.tools.read import Read
 from sagent.tools.recall import Recall
 from sagent.tools.remote import RemoteSession, RemoteTool
 from sagent.tools.types import Tool, ToolContext, settled
+from sagent.tui import main as sagent_main
 from sagent.tui.main import Flags, OpenAgent, StartError
 from sagent.tui.prompt import Panes
 from sagent.tui.render import error_text
@@ -159,6 +160,7 @@ from knowop.process.main import (
 from knowop.process.publisher import Publisher
 from knowop.process.remote_commands import REMOTE_AGENT
 from knowop.skill_merge import SKILL_DIRS
+from knowop.tools.app_tools import APP_READ_TOOL, APP_SEND_TOOL
 from knowop.tools.canvas import (
     CANVAS_DESCRIPTION,
     CANVAS_TOOL,
@@ -4670,6 +4672,173 @@ def test_a_headless_start_loads_neither_sagents_screen_nor_the_mcp_sdk() -> None
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("args", "chosen"),
+    [
+        ([], []),
+        (["--tools", "Read"], []),
+        (["--tools", APP_SEND_TOOL], [APP_SEND_TOOL]),
+        (
+            ["--tools", "Read", APP_SEND_TOOL, APP_READ_TOOL],
+            [APP_SEND_TOOL, APP_READ_TOOL],
+        ),
+    ],
+    ids=["tools unset", "tools without them", "tools naming one", "tools naming them"],
+)
+def test_a_runs_build_chooses_the_app_tools_as_any_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    chosen: list[str],
+) -> None:
+    """Through sagent's own ``opened``: only a ``--tools`` naming them gives them."""
+    built: list[list[str]] = []
+    # sagent's own: the module-level ``opened`` here is the stand-in fixture.
+    real = sagent_main.opened
+
+    @contextlib.asynccontextmanager
+    async def recorded(
+        flags: Flags,
+        *,
+        given: Sequence[tuple[str, str]],
+        interactive: bool,
+        user: str | None,
+        use_daemon: bool = True,
+        tools: Sequence[Tool] = (),
+    ) -> AsyncGenerator[OpenAgent]:
+        async with real(
+            flags,
+            given=given,
+            interactive=interactive,
+            user=user,
+            use_daemon=use_daemon,
+            tools=tools,
+        ) as o:
+            built.append([n for n in o.agent.tools if n in _APP_TOOLS])
+            yield o
+
+    monkeypatch.setattr(main_module, "opened", recorded)
+
+    assert main_module._unbuilt(args, client=cast("Client", _Server(version=1))) == ""
+    assert built == [chosen]
+
+
+_BEA: Final = "bea@example.com"
+"""The account the fake server holds the session for."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "tui", "named", "account", "apps"),
+    [
+        ([], False, "bea@example.com", _BEA, [APP_SEND_TOOL, APP_READ_TOOL]),
+        ([], False, "Bea@Example.com", _BEA, [APP_SEND_TOOL, APP_READ_TOOL]),
+        ([], False, "bot@service.invalid", _BEA, []),
+        ([], False, None, _BEA, []),
+        ([], False, "", "", []),
+        ([], False, None, None, []),
+        ([], False, "bea@example.com", None, []),
+        ([], True, "ada@example.com", _BEA, []),
+        (["--tools", "Read"], False, None, _BEA, [APP_SEND_TOOL, APP_READ_TOOL]),
+    ],
+    ids=[
+        "the session's account, as its host names it",
+        "named in another case, as the server ignores case",
+        "another account",
+        "none named",
+        "named empty, an account empty too",
+        "the session's row not read",
+        "named, the session's row not read",
+        "at a screen",
+        "tools named",
+    ],
+)
+async def test_a_live_run_gives_the_app_tools_to_the_account_its_host_names(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    args: list[str],
+    tui: bool,
+    named: str | None,
+    account: str | None,
+    apps: list[str],
+) -> None:
+    """The session's account is the server's; the name, the host's login environment.
+
+    At a screen, with the row unread, or with no name, it fails closed: the account
+    read there is the key's person, or none, and an empty name names no one. A
+    ``--tools`` gives them all to sagent to choose among.
+    """
+    if named is None:
+        monkeypatch.delenv(_APP_TOOLS_ACCOUNT, raising=False)
+    else:
+        monkeypatch.setenv(_APP_TOOLS_ACCOUNT, named)
+    monkeypatch.setattr(main_module, "run", _quit_at_once)
+    server = _Server(version=1)
+    server.session_row = (
+        ClientError("no route")
+        if account is None
+        else {"self": {"kind": "AgentSession", "account": account}}
+    )
+    opened.replies = [reply("done")]
+    async with (
+        _relayed() as relay,
+        _serving(relay, args=args, tui=tui, server=server) as (task, _),
+    ):
+        if not tui:
+            _ = await relay.seen(_is("settings"))
+            await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    (given,) = opened.given_tools
+    assert [each.name for each in given] == [CANVAS_TOOL, KNOWOP_TOOL, *apps]
+    assert opened.flags[0].tools == (args[1:] or None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked",
+    [
+        call(APP_SEND_TOOL, "c1", to="slack:C1:1.2", content="done"),
+        call(APP_READ_TOOL, "c1", thread="slack:C1:1.2"),
+    ],
+    ids=[APP_SEND_TOOL, APP_READ_TOOL],
+)
+async def test_an_app_tool_with_no_chat_thread_on_path_is_a_failed_call(
+    opened: _Opened,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: ToolCall,
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    opened.replies = [reply(calls=[asked]), reply("said so")]
+    args = ["--tools", asked.name]
+    async with _relayed() as relay, _serving(relay, args=args) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        assert opened.agent is not None
+        assert await opened.agent.send("answer in the thread") == "said so"
+        [result] = [
+            r for r in opened.agent.session.history() if isinstance(r, ToolMessage)
+        ]
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert (result.state, result.is_error, result.text()) == (
+        "failed",
+        True,
+        "RuntimeError: chat-thread is not on PATH, so nothing was sent or read.",
+    )
+
+
+_APP_TOOLS: Final = frozenset({APP_SEND_TOOL, APP_READ_TOOL})
+
+_APP_TOOLS_ACCOUNT: Final = "KNOWOP_APP_TOOLS_ACCOUNT"
+
+
+async def _quit_at_once(agent: Agent, **kwargs: object) -> None:
+    """Stand in for the screen: quit as it opens."""
+    del agent, kwargs
 
 
 if __name__ == "__main__":

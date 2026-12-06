@@ -79,6 +79,14 @@ _MEDIA_WORKER_ALLOWED: Final = (
 )
 
 
+# The export names every sagent name in these tests as sagent's own, as it does the
+# agent process's folder (``copy.barista.toml``, the rule for ``tool_serving``).
+_SAGENT_TESTS: Final = (
+    "connect/tool_serving_test.py",
+    "connect/tool_end_to_end_test.py",
+)
+
+
 def _shipped() -> list[Path]:
     """Return the modules the wheel ships: no tests, conftests or test support."""
     return sorted(
@@ -91,6 +99,30 @@ def _shipped() -> list[Path]:
     )
 
 
+def _shipped_tests() -> list[Path]:
+    """Return the tests the export ships: every one outside a private path."""
+    return sorted(
+        path
+        for path in _CWD.rglob("*_test.py")
+        if ".export" not in path.relative_to(_CWD).parts
+        and all("private" not in part for part in path.relative_to(_CWD).parts)
+    )
+
+
+def _also(path: Path) -> tuple[str, ...]:
+    """Return what ``path``'s folder, or ``path`` itself, adds to what all may import."""
+    if (
+        path.relative_to(_CWD).parts[0] == "process"
+        or path.relative_to(_CWD).as_posix() in _SAGENT_TESTS
+    ):
+        return _PROCESS_ALLOWED
+    if path == _CWD / "connect" / "tool_serving.py":
+        return _TOOL_SERVING_ALLOWED
+    if path.parent == _CWD / "connect" / "media_worker":
+        return _MEDIA_WORKER_ALLOWED
+    return ()
+
+
 @pytest.mark.parametrize(
     "path",
     [pytest.param(path, id=path.name) for path in _shipped()],
@@ -98,17 +130,25 @@ def _shipped() -> list[Path]:
 def test_a_shipped_module_imports_only_the_client_trackinizer_and_the_stdlib(
     path: Path,
 ) -> None:
-    also = (
-        _PROCESS_ALLOWED
-        if path.relative_to(_CWD).parts[0] == "process"
-        else _TOOL_SERVING_ALLOWED
-        if path == _CWD / "connect" / "tool_serving.py"
-        else _MEDIA_WORKER_ALLOWED
-        if path.parent == _CWD / "connect" / "media_worker"
-        else ()
-    )
+    also = _also(path)
 
     assert [name for name in _imports(path) if not _allowed(name, also=also)] == []
+
+
+# Tests ship too, and may import their own tools (pytest and the like); of sagent,
+# only what the export carries for their folder, or they fail to import publicly.
+@pytest.mark.parametrize(
+    "path",
+    [pytest.param(path, id=str(path.relative_to(_CWD))) for path in _shipped_tests()],
+)
+def test_a_shipped_test_imports_only_the_sagent_its_export_carries(path: Path) -> None:
+    also = _also(path)
+
+    assert [
+        name
+        for name in _imports(path)
+        if name.split(".")[:2] == ["loop", "sagent"] and not _allowed(name, also=also)
+    ] == []
 
 
 def test_all_of_sagent_is_allowed_in_the_agent_process_alone() -> None:

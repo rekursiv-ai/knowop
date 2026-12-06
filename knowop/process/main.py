@@ -116,6 +116,7 @@ from knowop.agent.errors import LossyConversionError, NotResumableError
 from knowop.agent.placement import place_run, placement_env
 from knowop.agent.resume import session_journal
 from knowop.hosts import host_name
+from knowop.process.agent_app_tools import AppRead, AppSend
 from knowop.process.codec import input_message, told_canvas
 from knowop.process.command import is_action, parse_run, run_parser, sagent_command
 from knowop.process.host_follower import HostFollower, HostLister
@@ -125,6 +126,7 @@ from knowop.process.server_relay import AgentMessenger, ServerRelay
 from knowop.process.start import slurm_time, start_args, started_process
 from knowop.service import knowop_version
 from knowop.skill_merge import SKILL_DIRS, merged
+from knowop.tools.app_tools import AppTools
 from knowop.tools.canvas import (
     CANVAS_DESCRIPTION,
     CANVAS_TOOL,
@@ -547,23 +549,27 @@ async def first_done[T](*awaited: Awaitable[T]) -> T:
     return next(task for task in tasks if task in done).result()
 
 
-def agent_tools(canvas: CanvasTools, knowop: KnowOpTools) -> list[Tool]:
-    """Bind the Canvas and KnowOp tools to this process's session.
+def agent_tools(canvas: CanvasTools, knowop: KnowOpTools, *, apps: bool) -> list[Tool]:
+    """Bind the Canvas, KnowOp, AppSend and AppRead tools to this process's session.
 
-    Every agent of the process gets them, on a person's host and as a remote agent;
-    sagent's ``--tools`` chooses each as one of its own. Canvas's arguments are the
-    shape of :meth:`CanvasTools.act`, ``set``'s settings the schema ``canvas`` holds,
+    Every agent of the process gets Canvas and KnowOp, on a person's host and as a
+    remote agent, and AppSend and AppRead with ``apps``; sagent's ``--tools``
+    chooses each as one of its own. Canvas's arguments are the shape of
+    :meth:`CanvasTools.act`, ``set``'s settings the schema ``canvas`` holds,
     which is also all it sends; its description is ``CANVAS_DESCRIPTION``, and a
     picture it answers with reaches the model as an attachment. KnowOp's
     ``trax.read`` and ``trax.write`` actions read and change records, under the
-    process's key.
+    process's key. AppSend and AppRead post in and read a thread of an external app
+    through the ``chat-thread`` on ``PATH``; one thread's calls run in order.
 
     Args:
       canvas: The session's canvas tools.
       knowop: The session's server tools.
+      apps: Whether AppSend and AppRead are given too.
 
     Returns:
-      tools: The ``Canvas`` and ``KnowOp`` tools.
+      tools: The ``Canvas`` and ``KnowOp`` tools, then ``AppSend`` and ``AppRead``
+        with ``apps``.
 
     """
     made = tool(
@@ -572,7 +578,12 @@ def agent_tools(canvas: CanvasTools, knowop: KnowOpTools) -> list[Tool]:
         description=CANVAS_DESCRIPTION,
     )
     made.schema = with_settings(made.schema, canvas.settings)
-    return [made, tool(knowop.act, name=KNOWOP_TOOL, description=KNOWOP_DESCRIPTION)]
+    app = AppTools()
+    return [
+        made,
+        tool(knowop.act, name=KNOWOP_TOOL, description=KNOWOP_DESCRIPTION),
+        *([AppSend(app=app), AppRead(app=app)] if apps else []),
+    ]
 
 
 # Handed to the tool, where trax reads the same key from the profile: in the
@@ -875,6 +886,8 @@ async def _built(args: Sequence[str], *, client: Client) -> None:
                 session_id=None,
                 records=Records(client.base_url, api_key=client.api_key),
             ),
+            # Named, so ``--tools`` may name them; no run offers them unasked.
+            apps=flags.tools is not None,
         ),
     ):
         pass
@@ -962,6 +975,15 @@ async def _restored_live(
         settings=await _agent_settings(client),
     )
     user = await asyncio.to_thread(session_user, client, session_id, tui=tui)
+    # A chat app's bot is a service account whose host's login names it, beside the
+    # app's credential: the account is the server's to attest, and a caller's start
+    # names none. At a screen ``user`` is the key's person, so it fails closed there,
+    # as it does with the row unread or the name unset or empty. The server matches
+    # an account in any case.
+    bot = os.environ.get("KNOWOP_APP_TOOLS_ACCOUNT", "").strip().lower()
+    apps = flags.tools is not None or (
+        not tui and bool(bot) and user is not None and user.lower() == bot
+    )
     async with opened(
         flags,
         given=given,
@@ -975,6 +997,7 @@ async def _restored_live(
                 session_id=session_id,
                 records=Records(client.base_url, api_key=records_key or client.api_key),
             ),
+            apps=apps,
         ),
     ) as o:
         if fresh:
