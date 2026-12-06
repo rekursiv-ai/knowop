@@ -431,8 +431,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.16.dev22+gba31ee163"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#ba31ee163f183e843857b4e7aa76d0d46275bd79" }
+version = "0.1.16.dev23+gaddef29a0"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#addef29a0797bacb042ca0f993cb90c08bb769b4" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -3324,8 +3324,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.16.dev96+ge2a2608e9"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#e2a2608e988b58e696afcb0c0eece9695ec37d89" }
+version = "0.1.16.dev97+gae67a18bc"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#ae67a18bc3576ada7269850fe37a9e8c39cab760" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
