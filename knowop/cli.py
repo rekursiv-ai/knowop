@@ -194,6 +194,7 @@ class Flags(Protocol):
     follow: bool
     log_file: str
     json: bool
+    here: bool
     all: bool
     lines: int | None
 
@@ -288,7 +289,7 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="log every host of yours out first",
     )
-    verbs.add_parser(
+    status = verbs.add_parser(
         "status",
         help="show knowop's profile, server, account, role, hosts and their runs",
         description=(
@@ -296,18 +297,24 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
             "online or not, with its knowop version and process while online, and "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
             "its live sessions; and this computer's connect services, with their flags."  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
         ),
-    ).add_argument(
+    )
+    status.add_argument(
         "--json",
         action="store_true",
         help="the same as one JSON object, for scripts",
+    )
+    status.add_argument(
+        "--here",
+        action="store_true",
+        help="only the servers a connect service of this computer serves",
     )
     verbs.add_parser(
         "menubar",
         help="show this computer's connects in the macOS menu bar",
         description=(
             "Show the knowop mark in the macOS menu bar, with a menu saying whether "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
-            "this computer is connected, and each server knowop is logged in to and "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
-            "its hosts. knowop connect starts it at login beside its "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            "this computer is connected, and each server a connect service here "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            "serves and its hosts. knowop connect starts it at login beside its "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
             "connect services; Quit stops them and it until then."  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
         ),
     )
@@ -588,7 +595,7 @@ def _run(
         case "logout":
             _log_out(flags.name, every=flags.all, named=named)
         case "status":
-            _status(as_json=flags.json, named=named)
+            _status(as_json=flags.json, here=flags.here, named=named)
         case "logs":
             _logs(
                 flags.name,
@@ -908,15 +915,23 @@ class _Status:
     """How the menu bar agent here is; ``None`` where none is installed."""
 
 
-# A refused login is shown with the others, and then fails the command.
-def _status(*, as_json: bool, named: str) -> None:
+# A refused login is shown with the others, and then fails the command. ``here``
+# leaves out, before asking its server, a login no service here serves: the menu bar's
+# view, which a stopped or wedged server of a login alone would otherwise hold.
+def _status(*, as_json: bool, here: bool, named: str) -> None:
     """Print each of knowop's logins with its account's hosts, and services here."""
     _profile(named)
-    logins = [_login(name, profile) for name, profile in _logins(named)]
     services = service.here()
+    connects: list[service.Connect] = [] if services is None else services.every()
+    served = {each.server for each in connects if not each.disabled}
+    logins = [
+        _login(name, profile)
+        for name, profile in _logins(named)
+        if profile.url in served or not here
+    ]
     report = _Status(
         logins=logins,
-        services=[] if services is None else services.every(),
+        services=connects,
         menubar=None if services is None else services.menu_bar(),
     )
     if as_json:
