@@ -2993,7 +2993,7 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.8.dev3+g92851bc9b"
+version = "0.2.8"
 source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#92851bc9b8d34e30ab908bbdceb3fc20c95cc0e0" }
 dependencies = [
     { name = "bashlex" },
@@ -3324,8 +3324,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.17.dev2+g973e6c385"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#973e6c3858f92451d950c6f4d497cf587b681202" }
+version = "0.1.17"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#d29620537c5e6a042969766a5299f3f6e95ae7fe" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
