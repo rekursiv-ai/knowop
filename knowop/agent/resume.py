@@ -140,9 +140,10 @@ def session_journal(
 ) -> JournalChoice:
     """Return the journal an agent process continues ``session_id`` in, on this host.
 
-    The newest part's own journal, when this host holds it whole; a new one, for a
-    session with no parts; and otherwise one written from every stored part, in a
-    new folder, so nothing local is renamed, merged or deleted.
+    The newest part's own journal, when this host holds it whole; for a session with
+    no parts, the newest journal this host wrote for it, else a new one; and
+    otherwise one written from every stored part, in a new folder, so nothing local
+    is renamed, merged or deleted.
 
     Args:
       session_id: The session.
@@ -168,10 +169,16 @@ def session_journal(
     """
     folder = state_dir() / "rekursiv-ai" / "knowop" / "journals" / str(session_id)
     if not parts:
-        minted = uuid4().hex
+        # No upload of its landed: the journal a process here wrote goes on, all of it
+        # to be uploaded, or the records only it holds would be left behind.
+        unstored = max(
+            folder.glob("*/session.jsonl"),
+            key=lambda path: path.stat().st_mtime,
+            default=folder / uuid4().hex / "session.jsonl",
+        )
         return JournalChoice(
-            path=folder / minted / "session.jsonl",
-            part=f"{minted}.jsonl",
+            path=unstored,
+            part=f"{unstored.parent.name}.jsonl",
             start=0,
             restored=False,
         )
