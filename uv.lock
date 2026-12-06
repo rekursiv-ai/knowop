@@ -2993,8 +2993,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.8"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#92851bc9b8d34e30ab908bbdceb3fc20c95cc0e0" }
+version = "0.2.9.dev1+g7b1188505"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#7b1188505a268e49f384d63f6870db4542e3f8ee" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },

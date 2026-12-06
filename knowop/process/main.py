@@ -45,14 +45,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol, TypedDict
+from typing import TYPE_CHECKING, Final, Protocol, TypedDict, cast
 from uuid import UUID, uuid4
 
 import asyncio
 import contextlib
+import ctypes
 import logging
+import math
 import os
 import re
+import resource
 import subprocess
 import sys
 
@@ -230,6 +233,7 @@ def main(argv: Sequence[str], *, profile: Profile | None) -> int:
         daemon's start ran too long without its socket; an action's own code.
 
     """
+    _raise_open_files_limit()
     flags, args = parse_run(run_parser(), argv)
     if is_action(args):
         return _ran_here(args)
@@ -753,6 +757,58 @@ def _last_told(records: Iterable[SessionRecord]) -> UUID | None:
         and (canvas := told_canvas(record)) is not None
     ]
     return told[-1] if told else None
+
+
+# An agent holds its team's sockets, journals and tools' pipes, and launchd starts every
+# macOS process at 256 open files, which a busy session ran out of. Node.js raises its
+# own limit as it starts and leaves its children the raised one (src/node.cc, "Raise
+# the open file descriptor limit"), as systemd.exec(5) asks: "applications should
+# increase their soft limit to the hard limit on their own".
+def _raise_open_files_limit() -> None:
+    """Raise this process's soft limit on open files to its hard limit; on darwin, its cap."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = hard
+    # Darwin refuses a soft limit above ``kern.maxfilesperproc``; its hard limit is
+    # commonly unlimited.
+    if sys.platform == "darwin":
+        cap = _max_files_per_process()
+        if cap is not None:
+            target = min(hard, cap, key=_count)
+    if _count(soft) >= _count(target):
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError) as error:
+        logger.warning(
+            "open files limit stays at %d: raising it to %d failed: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads it; its fields are asserted.
+            soft,
+            target,
+            error,
+        )
+
+
+# ``RLIM_INFINITY`` is -1 on Linux and the largest int on darwin, so it is never
+# compared as the number it is.
+def _count(limit: int) -> float:
+    """Return how many files ``limit`` allows; infinity for ``RLIM_INFINITY``."""
+    return math.inf if limit == resource.RLIM_INFINITY else limit
+
+
+def _max_files_per_process() -> int | None:
+    """Return darwin's ``kern.maxfilesperproc``; ``None`` when sysctl cannot read it."""
+    value = ctypes.c_uint32()
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    status = cast(
+        "int",
+        ctypes.CDLL(None).sysctlbyname(
+            b"kern.maxfilesperproc",
+            ctypes.pointer(value),
+            ctypes.pointer(size),
+            None,
+            0,
+        ),
+    )
+    return None if status else value.value
 
 
 def _served(url: str, args: Sequence[str], *, time_limit: timedelta | None) -> int:
