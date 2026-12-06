@@ -20,12 +20,14 @@ from uuid import UUID, uuid4
 import asyncio
 import base64
 import contextlib
+import ctypes
 import gc
 import io
 import itertools
 import json
 import logging
 import os
+import resource
 import subprocess
 import sys
 import threading
@@ -146,6 +148,8 @@ from knowop.process.host_follower_test import _Client, _daemons, _host
 from knowop.process.main import (
     Ended,
     ServeClient,
+    _max_files_per_process,
+    _raise_open_files_limit,
     first_done,
     main,
     recall_here,
@@ -388,6 +392,9 @@ class _Server(_Client):
 
     placed: list[tuple[str, object]] = field(default_factory=list[tuple[str, object]])
     place_refused: bool = False
+    keyed: list[int] = field(default_factory=list[int])
+    """The retry attempts each ask for a process's key allowed."""
+
     stopped: list[UUID] = field(default_factory=list[UUID])
     stop_answer: AgentProcess | ClientError | None = None
     messaged: list[tuple[SessionAgent, str, str, MessageKind | None]] = field(
@@ -546,8 +553,9 @@ class _Server(_Client):
         timeout: float | None = None,
         retry_attempts: int = 3,
     ) -> PlainTree:
-        del timeout, retry_attempts
+        del timeout
         if path.startswith("/api/sessions/") and path.endswith("/process"):
+            self.keyed.append(retry_attempts)
             return {"process_id": str(_PROCESS), "token": f"run-key-for:{path}"}
         self.placed.append((path, body))
         if self.place_refused:
@@ -749,9 +757,8 @@ class _Opened:
 
 
 def _this_host(server: str) -> str:
-    """Return the one host a run here is on, whichever server it names."""
-    del server
-    return _HOST
+    """Return the host a run here is on, as the server it reports to names it."""
+    return _HOST if server == _PROFILE.url else f"a host of {server}"
 
 
 @pytest.fixture(autouse=True)
@@ -769,6 +776,18 @@ def this_host(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(main_module, "host_name", _this_host)
     monkeypatch.setattr(publisher, "retry_delays", lambda: itertools.repeat(0.0))
+
+
+@pytest.fixture(autouse=True)
+def raised(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record each raise of the open files limit, which leaves this process's own."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        main_module,
+        "_raise_open_files_limit",
+        lambda: calls.append("raised"),
+    )
+    return calls
 
 
 @pytest.fixture
@@ -3642,10 +3661,13 @@ def test_a_run_at_a_terminal_serves_its_session_here_with_a_screen(
     served: _Served,
     server: _Server,
 ) -> None:
-    assert main(["--", "--model", "opus"], profile=_PROFILE) == 0
+    assert main(["--time", "120", "--", "--model", "opus"], profile=_PROFILE) == 0
 
     (called,) = served.calls
     assert called["args"] == ["--model", "opus"]
+    assert called["time_limit"] == timedelta(hours=2)
+    # Its key is asked for once more at most: the screen waits on it.
+    assert server.keyed == [1]
     # Built first, then opened as a new chat, as one started in Chat is.
     assert server.built == [["--model", "opus"]]
     (start,) = server.starts
@@ -3994,6 +4016,214 @@ def test_a_daemons_start_serves_the_session_it_hands_with_its_key(
     )
 
 
+def test_a_run_raises_its_open_files_limit_before_it_serves(
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps: list[str] = []
+
+    async def serving(args: Sequence[str], **kwargs: object) -> int:
+        del args, kwargs
+        steps.append("served")
+        return 0
+
+    monkeypatch.setattr(
+        main_module,
+        "_raise_open_files_limit",
+        lambda: steps.append("raised"),
+    )
+    monkeypatch.setattr(main_module, "serve", serving)
+    handed = ServeSession(
+        session_id=_SESSION,
+        process_id=_PROCESS,
+        token=str(uuid4()),
+        spec=ProcessSpec(host="vm"),
+        remote=True,
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(handed.model_dump_json() + "\n"))
+
+    assert main(["--serve", "https://box.example"], profile=None) == 0
+
+    assert steps == ["raised", "served"]
+    del server
+
+
+def test_the_open_files_limit_rises_to_the_hard_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limits = _Limits.installed(monkeypatch, soft=1024, hard=524_288)
+
+    _raise_open_files_limit()
+
+    assert limits.set_to == [(524_288, 524_288)]
+
+
+# Linux spells ``RLIM_INFINITY`` -1, darwin the largest int.
+@pytest.mark.parametrize("unlimited", [-1, 2**63 - 1])
+def test_darwin_stops_at_kern_maxfilesperproc(
+    monkeypatch: pytest.MonkeyPatch,
+    unlimited: int,
+) -> None:
+    monkeypatch.setattr(resource, "RLIM_INFINITY", unlimited)
+    limits = _Limits.installed(
+        monkeypatch,
+        soft=256,
+        hard=unlimited,
+        platform="darwin",
+        cap=92_160,
+    )
+
+    _raise_open_files_limit()
+
+    assert limits.set_to == [(92_160, unlimited)]
+
+
+def test_darwin_without_its_cap_tries_the_hard_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limits = _Limits.installed(
+        monkeypatch,
+        soft=256,
+        hard=10_240,
+        platform="darwin",
+        cap=None,
+    )
+
+    _raise_open_files_limit()
+
+    assert limits.set_to == [(10_240, 10_240)]
+
+
+@pytest.mark.parametrize(
+    ("soft", "hard", "platform", "unlimited"),
+    [
+        (524_288, 524_288, "linux", -1),
+        (-1, -1, "linux", -1),
+        (92_160, 2**63 - 1, "darwin", 2**63 - 1),
+        (100_000, 2**63 - 1, "darwin", 2**63 - 1),
+    ],
+)
+def test_an_open_files_limit_already_at_its_target_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    soft: int,
+    hard: int,
+    platform: str,
+    unlimited: int,
+) -> None:
+    monkeypatch.setattr(resource, "RLIM_INFINITY", unlimited)
+    limits = _Limits.installed(
+        monkeypatch,
+        soft=soft,
+        hard=hard,
+        platform=platform,
+        cap=92_160,
+    )
+
+    _raise_open_files_limit()
+
+    assert limits.set_to == []
+
+
+@pytest.mark.parametrize("refusal", [ValueError("too high"), OSError(1, "denied")])
+def test_a_refused_raise_is_logged_and_the_process_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusal: Exception,
+) -> None:
+    limits = _Limits.installed(monkeypatch, soft=1024, hard=524_288, refusal=refusal)
+
+    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
+        _raise_open_files_limit()
+
+    assert limits.set_to == [(524_288, 524_288)]
+    [record] = caplog.records
+    assert (record.name, record.args) == (
+        main_module.__name__,
+        (1024, 524_288, refusal),
+    )
+
+
+@pytest.mark.parametrize(("status", "read"), [(0, 92_160), (-1, None)])
+def test_kern_maxfilesperproc_is_read_from_sysctl(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    read: int | None,
+) -> None:
+    libc = _Libc(status=status, value=92_160)
+    monkeypatch.setattr(ctypes, "CDLL", libc.opened)
+
+    assert _max_files_per_process() == read
+    # Read alone: room for one 4-byte value, and nothing written in its place.
+    assert libc.calls == [(b"kern.maxfilesperproc", 4, None, 0)]
+
+
+@dataclass(slots=True, kw_only=True)
+class _Limits:
+    """``getrlimit`` and ``setrlimit`` over one process's limit on open files."""
+
+    soft: int
+    hard: int
+    refusal: Exception | None = None
+    set_to: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+
+    @classmethod
+    def installed(
+        cls,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        soft: int,
+        hard: int,
+        platform: str = "linux",
+        cap: int | None = None,
+        refusal: Exception | None = None,
+    ) -> _Limits:
+        """Stand in for the limits, the platform and darwin's sysctl."""
+        limits = cls(soft=soft, hard=hard, refusal=refusal)
+        monkeypatch.setattr(resource, "getrlimit", limits.getrlimit)
+        monkeypatch.setattr(resource, "setrlimit", limits.setrlimit)
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(main_module, "_max_files_per_process", lambda: cap)
+        return limits
+
+    def getrlimit(self, which: int) -> tuple[int, int]:
+        assert which == resource.RLIMIT_NOFILE
+        return self.soft, self.hard
+
+    def setrlimit(self, which: int, limits: tuple[int, int]) -> None:
+        assert which == resource.RLIMIT_NOFILE
+        self.set_to.append(limits)
+        if self.refusal is not None:
+            raise self.refusal
+        self.soft, self.hard = limits
+
+
+@dataclass(slots=True, kw_only=True)
+class _Libc:
+    """The C library's ``sysctlbyname``, answering one value."""
+
+    status: int
+    value: int
+    calls: list[tuple[bytes, int, None, int]] = field(
+        default_factory=list[tuple[bytes, int, None, int]],
+    )
+
+    def opened(self, name: str | None) -> _Libc:
+        assert name is None
+        return self
+
+    def sysctlbyname(
+        self,
+        name: bytes,
+        old: ctypes._Pointer[ctypes.c_uint32],
+        size: ctypes._Pointer[ctypes.c_size_t],
+        new: None,
+        new_size: int,
+    ) -> int:
+        self.calls.append((name, size.contents.value, new, new_size))
+        old.contents.value = self.value
+        return self.status
+
+
 def test_a_daemons_start_with_no_session_on_stdin_exits_1(
     served: _Served,
     monkeypatch: pytest.MonkeyPatch,
@@ -4146,6 +4376,16 @@ def test_a_start_the_servers_agents_would_refuse_opens_no_session(
     assert main(["--on", "--", "--tools", "Bash"], profile=_PROFILE) == 1
 
     assert capsys.readouterr().err == "Error: a remote agent takes no --tools\n"
+    assert (server.starts, server.started) == ([], [])
+
+
+def test_a_remote_start_checks_its_time_limit_with_the_flags_it_hands_on(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["--on", "--time", "120", "--", "--time", "60"], profile=_PROFILE) == 1
+
+    assert capsys.readouterr().err == "Error: a remote agent takes --time first\n"
     assert (server.starts, server.started) == ([], [])
 
 
