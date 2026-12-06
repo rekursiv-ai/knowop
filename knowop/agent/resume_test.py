@@ -7,12 +7,17 @@ from typing import TYPE_CHECKING, Final
 from uuid import UUID, uuid4
 
 import logging
+import os
 import re
 
 from trackinizer.client.conversation import read_part
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import state_dir
-from trackinizer.sagent.journal.jsonl import record_line
+from trackinizer.sagent.journal.jsonl import (
+    JournalInUseError,
+    JsonlJournal,
+    record_line,
+)
 from trackinizer.sagent.journal.types import (
     AssistantMessage,
     BashResult,
@@ -200,6 +205,35 @@ class TestTheJournalAProcessWrites:
         assert choice == JournalChoice(
             path=choice.path,
             part=f"{folder.name}.jsonl",
+            start=0,
+            restored=False,
+        )
+
+    def test_a_session_with_no_parts_continues_the_newest_journal_this_host_wrote(
+        self,
+    ) -> None:
+        """Its first upload never landed: a new folder would leave its records behind."""
+        # The older sorts last by name: only its time says which is newer.
+        older = _journal_here("f" * 32, _SAID[0])
+        newer = _journal_here("0" * 32, *_SAID)
+        os.utime(older, (1, 1))
+        # Another session's journal, however new, is in that session's folder.
+        elsewhere = (
+            state_dir()
+            / "rekursiv-ai"
+            / "knowop"
+            / "journals"
+            / str(UUID(int=7))
+            / uuid4().hex
+        )
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "session.jsonl").write_bytes(record_line(_SAID[1]))
+
+        choice = session_journal(_SESSION_ID, [], client=_Stored(), lossy=False)
+
+        assert choice == JournalChoice(
+            path=newer,
+            part=f"{newer.parent.name}.jsonl",
             start=0,
             restored=False,
         )
@@ -417,6 +451,22 @@ class TestTheJournalAProcessWrites:
             state="done",
             result=BashResult(command=("ls",)),
         )
+
+
+@pytest.mark.asyncio
+async def test_an_unstored_journal_a_live_process_holds_is_refused_to_a_second() -> (
+    None
+):
+    """Two processes for one session cannot both continue the journal it reuses."""
+    held = _journal_here(uuid4().hex, *_SAID)
+    choice = session_journal(_SESSION_ID, [], client=_Stored(), lossy=False)
+
+    async with JsonlJournal(choice.path):
+        with pytest.raises(JournalInUseError):
+            async with JsonlJournal(choice.path):
+                pass
+
+    assert choice.path == held
 
 
 def _running(kind: str, label: str, journal: str) -> UncategorizedRecord:

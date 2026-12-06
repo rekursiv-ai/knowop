@@ -21,6 +21,7 @@ import asyncio
 import base64
 import contextlib
 import ctypes
+import errno
 import gc
 import io
 import itertools
@@ -28,6 +29,7 @@ import json
 import logging
 import os
 import resource
+import signal
 import subprocess
 import sys
 import threading
@@ -49,8 +51,10 @@ from sagent.journal.types import (
     AssistantMessage,
     Attachment,
     ContextClear,
+    ModelIdle,
     ReadResult,
     SessionRecord,
+    Succeeded,
     ToolCall,
     ToolMessage,
     UncategorizedRecord,
@@ -62,6 +66,7 @@ from sagent.providers import anthropic, openai
 from sagent.providers.catalog import ModelCatalog, ModelMemory
 from sagent.providers.table import ModelTags, models
 from sagent.runtime import types
+from sagent.runtime.types import RuntimeEvent
 from sagent.tools import mcp
 from sagent.tools.agent_spawn import AgentSpawn
 from sagent.tools.function import tool
@@ -175,12 +180,11 @@ _THIS: Final[Path] = Path(__file__).resolve()
 _CWD: Final[Path] = _THIS.parent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Generator, Iterator, Mapping
+    from collections.abc import AsyncGenerator, Generator, Iterable, Iterator, Mapping
 
     import queue
 
     from mcp.client.stdio import StdioServerParameters
-    from sagent.runtime.types import RuntimeEvent
     from trackinizer.types.inquiries import Inquiry
     from trackinizer.wire.json_types import JSON
     from trackinizer.wire.wire_job import JobList
@@ -1081,6 +1085,844 @@ async def test_a_call_the_last_process_never_answered_is_journaled_interrupted(
     assert provider.requests == []
 
 
+def _sent_line(text: str = "hi", *, recipient: str = "") -> AgentMessage:
+    """Return a person's line from Chat as the agent takes it, its input's id kept."""
+    message = input_message(
+        Input(
+            id=uuid4(),
+            author="ada@x.y",
+            kind="UserMessage",
+            payload=_line(text),
+            recipient=recipient,
+        ),
+    )
+    assert isinstance(message, AgentMessage)
+    return message
+
+
+def _input_id(message: AgentMessage) -> str:
+    """Return the id of the input ``message`` was, as Chat matches it."""
+    return from_plain(message.extra["input"], str)
+
+
+def _ended(records: Iterable[SessionRecord]) -> list[tuple[PlainTree, PlainTree]]:
+    """Return each input's ending ``records`` hold: its id, then its outcome."""
+    return [
+        (r.payload["input"], r.payload["outcome"])
+        for r in records
+        if isinstance(r, UncategorizedRecord) and r.kind == "message_ended"
+    ]
+
+
+def _stored_ended(server: _Server) -> list[object]:
+    """Return the payload of each input's ending the server stored, in order."""
+    return [
+        each.payload["payload"]
+        for each in server.stored
+        if isinstance(each.payload, dict)
+        and each.payload.get("py/object") == "UncategorizedRecord"
+        and each.payload.get("kind") == "message_ended"
+    ]
+
+
+def _stored_ended_soon(server: _Server) -> list[object]:
+    """Return what ``_stored_ended`` returns once the server stores any; 5 seconds."""
+    while not (stored := _stored_ended(server)):
+        assert server.appended.wait(5)
+        server.appended.clear()
+    return stored
+
+
+def _journaled(path: Path | None) -> list[SessionRecord]:
+    """Return every record the journal at ``path`` holds, in order."""
+    assert path is not None
+    return [read_record(line) for line in path.read_bytes().splitlines() if line]
+
+
+# A line's end is journaled with a save, which is an event; so is a model call's start,
+# and the pass of the loop that holds a line. Fails after 5 seconds.
+async def _eventually[T](agent: Agent, read: Callable[[], T]) -> T:
+    """Return what ``read`` returns once truthy, read at each event of ``agent``'s."""
+    told = asyncio.Event()
+    agent.runtime.observers.append(_setter(told))
+    async with asyncio.timeout(5):
+        while not (got := read()):
+            _ = await told.wait()
+            told.clear()
+    return got
+
+
+def _setter(told: asyncio.Event) -> Callable[[RuntimeEvent], None]:
+    """Return an observer that sets ``told`` at each event."""
+
+    def observe(event: RuntimeEvent) -> None:
+        del event
+        told.set()
+
+    return observe
+
+
+def _scripted_agent(
+    tmp_path: Path,
+    provider: ScriptedProvider,
+    *,
+    name: str = "root",
+) -> tuple[Agent, JsonlJournal]:
+    """Return an agent answering from ``provider``, and its journal, unopened."""
+    journal = JsonlJournal(tmp_path / name / "session.jsonl")
+    agent = Agent(
+        model=provider["scripted"],
+        journal=journal,
+        tool_context=ToolContext(cwd=tmp_path),
+        system_prompt="S",
+    )
+    return agent, journal
+
+
+def _receive_and_submit(
+    receipts: main_module.Receipts,
+    line: AgentMessage,
+    *,
+    to: Agent,
+) -> None:
+    """Receive ``line`` as the process does as it arrives, then submit it to ``to``."""
+    receipts.receive(_input_id(line))
+    receipts.submit(line, to=to)
+
+
+def _received(records: Iterable[SessionRecord]) -> list[PlainTree]:
+    """Return the input of each line ``records`` say this process received, in order."""
+    return [
+        r.payload["input"]
+        for r in records
+        if isinstance(r, UncategorizedRecord) and r.kind == "message_received"
+    ]
+
+
+async def _halt(agent: Agent) -> None:
+    agent.runtime.halt()
+
+
+async def _clear(agent: Agent) -> None:
+    agent.runtime.push(types.SessionClear())
+
+
+async def _quit(agent: Agent) -> None:
+    await agent.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "outcome"),
+    [(reply("hello"), "answered"), (RuntimeError("down"), "failed")],
+    ids=["answered", "failed"],
+)
+async def test_a_line_ends_as_the_turn_that_took_it_stops(
+    tmp_path: Path,
+    *,
+    answer: Reply,
+    outcome: str,
+) -> None:
+    agent, journal = _scripted_agent(tmp_path, ScriptedProvider(replies=[answer]))
+    line = _sent_line()
+    async with journal, agent:
+        receipts = main_module.Receipts(root=agent)
+        _receive_and_submit(receipts, line, to=agent)
+        _ = await _eventually(agent, lambda: _ended(agent.session.history()))
+        records = list(agent.session.history())
+
+    assert _ended(records) == [(_input_id(line), outcome)]
+    assert _received(records) == [_input_id(line)]
+    # Received first; ended after what its turn wrote, so a reader has the reply too.
+    replied = [i for i, r in enumerate(records) if isinstance(r, AssistantMessage)]
+    kinds = [r.kind if isinstance(r, UncategorizedRecord) else "" for r in records]
+    ended_at = kinds.index("message_ended")
+    ended = records[ended_at]
+    assert isinstance(ended, UncategorizedRecord)
+    assert kinds.index("message_received") < min(replied, default=ended_at)
+    assert all(i < ended_at for i in replied)
+    # Stamped, as sagent's own notes are: a reader orders it among the lines.
+    assert ended.timestamp is not None
+    assert bool(replied) == (outcome == "answered")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [_halt, _clear, _quit], ids=["halt", "clear", "quit"])
+async def test_a_line_whose_turn_is_stopped_ends_stopped(
+    tmp_path: Path,
+    *,
+    stop: Callable[[Agent], Coroutine[object, object, None]],
+) -> None:
+    provider = ScriptedProvider(replies=[reply("never sent")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    agent, journal = _scripted_agent(tmp_path, provider)
+    line = _sent_line()
+    async with journal, agent:
+        receipts = main_module.Receipts(root=agent)
+        _receive_and_submit(receipts, line, to=agent)
+        _ = await _eventually(agent, lambda: agent.runtime.model_call is not None)
+        await stop(agent)
+        _ = await _eventually(agent, lambda: _ended(_journaled(journal.path)))
+
+    assert _ended(_journaled(journal.path)) == [(_input_id(line), "stopped")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stop", "held"),
+    [(_halt, "answered"), (_clear, "stopped")],
+    ids=["halt", "clear"],
+)
+async def test_a_line_sent_mid_stream_ends_with_its_own_turn_unless_cleared(
+    tmp_path: Path,
+    *,
+    stop: Callable[[Agent], Coroutine[object, object, None]],
+    held: str,
+) -> None:
+    """A halt answers what was typed meanwhile next; a clear drops it."""
+    provider = ScriptedProvider(
+        replies=[reply("cut off"), reply("answered next")],
+        stream_calls=True,
+    )
+    provider.hold = asyncio.Event()
+    agent, journal = _scripted_agent(tmp_path, provider)
+    first, second = _sent_line("first"), _sent_line("second")
+    async with journal, agent:
+        receipts = main_module.Receipts(root=agent)
+        _receive_and_submit(receipts, first, to=agent)
+        _ = await _eventually(agent, lambda: agent.runtime.model_call is not None)
+        _receive_and_submit(receipts, second, to=agent)
+        _ = await _eventually(agent, agent.runtime.pending_mid_stream)
+        # The reply cut off still waits; the next is written at once.
+        provider.hold = None
+        await stop(agent)
+        _ = await _eventually(agent, lambda: len(_ended(agent.session.history())) == 2)
+        ended = _ended(agent.session.history())
+
+    assert ended == [(_input_id(first), "stopped"), (_input_id(second), held)]
+
+
+@pytest.mark.asyncio
+async def test_lines_joined_into_one_turn_each_end_with_it(tmp_path: Path) -> None:
+    provider = ScriptedProvider(replies=[reply("both")])
+    agent, journal = _scripted_agent(tmp_path, provider)
+    first, second = _sent_line("first"), _sent_line("second")
+    async with journal, agent:
+        receipts = main_module.Receipts(root=agent)
+        _receive_and_submit(receipts, first, to=agent)
+        _receive_and_submit(receipts, second, to=agent)
+        _ = await _eventually(agent, lambda: len(_ended(agent.session.history())) == 2)
+        ended = _ended(agent.session.history())
+
+    assert ended == [(_input_id(first), "answered"), (_input_id(second), "answered")]
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_line_to_another_agent_ends_on_the_roots_journal(
+    tmp_path: Path,
+) -> None:
+    root, root_journal = _scripted_agent(tmp_path, ScriptedProvider())
+    helper, helper_journal = _scripted_agent(
+        tmp_path,
+        ScriptedProvider(replies=[reply("done")]),
+        name="helper",
+    )
+    line = _sent_line(recipient="helper")
+    async with root_journal, root, helper_journal, helper:
+        receipts = main_module.Receipts(root=root)
+        _receive_and_submit(receipts, line, to=helper)
+        _ = await _eventually(root, lambda: _ended(root.session.history()))
+
+    assert _ended(_journaled(root_journal.path)) == [(_input_id(line), "answered")]
+    assert _ended(_journaled(helper_journal.path)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_line_already_ended_is_never_ended_again(tmp_path: Path) -> None:
+    """A child cancelled after the process settled its lines must not write a second."""
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    async with journal, root:
+        receipts = main_module.Receipts(root=root)
+        receipts.receive("i1")
+        await _settled(receipts)
+        receipts.end("i1", "answered")
+
+    assert _ended(_journaled(journal.path)) == [("i1", "stopped")]
+
+
+async def _settled(receipts: main_module.Receipts, *quiesce: Agent) -> None:
+    """Settle ``receipts``, quitting ``quiesce``, within 5 seconds."""
+    await receipts.settle(quiesce=quiesce, by=asyncio.get_running_loop().time() + 5)
+
+
+@pytest.mark.asyncio
+async def test_settling_writes_the_outcome_a_runtime_already_gave(
+    tmp_path: Path,
+) -> None:
+    """Resolved, its callback not yet run: settled then, it ends as it ended."""
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    async with journal, root:
+        resolved = asyncio.get_running_loop().create_future()
+        resolved.set_result(Succeeded(value=None))
+        receipts = main_module.Receipts(root=root, open={"i1": resolved})
+        await _settled(receipts)
+
+    assert _ended(_journaled(journal.path)) == [("i1", "answered")]
+
+
+@pytest.mark.asyncio
+async def test_settling_quits_each_agent_so_none_answers_after_its_line_ended(
+    tmp_path: Path,
+) -> None:
+    """A child still working is stopped first: ``stopped`` is then what happened."""
+    root, root_journal = _scripted_agent(tmp_path, ScriptedProvider())
+    provider = ScriptedProvider(replies=[reply("too late")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    helper, helper_journal = _scripted_agent(tmp_path, provider, name="helper")
+    line = _sent_line(recipient="helper")
+    async with root_journal, root, helper_journal, helper:
+        receipts = main_module.Receipts(root=root)
+        _receive_and_submit(receipts, line, to=helper)
+        _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+        await _settled(receipts, root, helper)
+        # Released now, the reply it was writing would be taken in, were it not quit.
+        provider.hold.set()
+        _ = await _eventually(helper, lambda: helper.runtime.model_call is None)
+        said = [r for r in helper.session if isinstance(r, AssistantMessage)]
+
+    assert _ended(_journaled(root_journal.path)) == [(_input_id(line), "stopped")]
+    assert said == []
+
+
+@pytest.mark.asyncio
+async def test_settling_writes_every_end_in_one_flush(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    async with journal, root:
+        receipts = main_module.Receipts(root=root)
+        for each in ("i1", "i2", "i3"):
+            receipts.receive(each)
+        flushes: list[None] = []
+        flush = journal.flush
+        monkeypatch.setattr(journal, "flush", lambda: (flushes.append(None), flush()))
+        await _settled(receipts)
+        settled_with = len(flushes)
+
+    assert _ended(_journaled(journal.path)) == [
+        ("i1", "stopped"),
+        ("i2", "stopped"),
+        ("i3", "stopped"),
+    ]
+    assert settled_with == 1
+
+
+@pytest.mark.asyncio
+async def test_an_end_the_journal_refused_is_written_as_it_ended_at_settling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full disk loses no outcome: the line stays open with it, and ends the process."""
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    async with journal, root:
+        receipts = main_module.Receipts(root=root)
+        receipts.receive("i1")
+        append = journal.append
+
+        def full(*records: SessionRecord) -> None:
+            del records
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(journal, "append", full)
+        receipts.end("i1", "answered")
+        monkeypatch.setattr(journal, "append", append)
+        await _settled(receipts)
+
+    assert _ended(_journaled(journal.path)) == [("i1", "answered")]
+    broken = receipts.broken.result()
+    assert (broken.code, "No space left on device" in broken.reason) == (1, True)
+
+
+@dataclass(slots=True, kw_only=True)
+class _AnswerBeforeQuit:
+    """Stands in for a runtime's ``push``: a quit lands after the reply it was writing."""
+
+    push: Callable[[RuntimeEvent], None]
+    hold: asyncio.Event
+    quit: RuntimeEvent | None = None
+
+    def __call__(self, event: RuntimeEvent) -> None:
+        """Push ``event``; hold a quit, and release the reply the runtime writes."""
+        if not isinstance(event, types.SessionQuit):
+            self.push(event)
+            return
+        self.quit = event
+        # A moment later, so a settle that does not wait sees it still at work.
+        _ = asyncio.get_running_loop().call_later(0.05, self.hold.set)
+
+    def observe(self, event: RuntimeEvent) -> None:
+        """Push the quit held once the turn the reply ends has stopped."""
+        if isinstance(event, ModelIdle) and self.quit is not None:
+            self.push(self.quit)
+
+
+def _answering_before_quit(agent: Agent, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have ``agent`` answer from a held reply, which its quit releases first."""
+    provider = ScriptedProvider(replies=[reply("answered")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    agent.model = provider["scripted"]
+    answering = _AnswerBeforeQuit(push=agent.runtime.push, hold=provider.hold)
+    monkeypatch.setattr(agent.runtime, "push", answering)
+    agent.runtime.observers.append(answering.observe)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("within", "outcome"),
+    [(5.0, "answered"), (0.0, "stopped")],
+    ids=["by-its-deadline", "past-its-deadline"],
+)
+async def test_settling_waits_until_its_deadline_for_an_end_under_way(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    within: float,
+    outcome: str,
+) -> None:
+    """A reply taken in before the quit lands answers its line; past the deadline, not."""
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    helper, helper_journal = _scripted_agent(
+        tmp_path,
+        ScriptedProvider(),
+        name="helper",
+    )
+    _answering_before_quit(helper, monkeypatch)
+    line = _sent_line(recipient="helper")
+    async with journal, root, helper_journal, helper:
+        receipts = main_module.Receipts(root=root)
+        _receive_and_submit(receipts, line, to=helper)
+        _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+        loop = asyncio.get_running_loop()
+        await receipts.settle(quiesce=(helper,), by=loop.time() + within)
+
+    assert _ended(_journaled(journal.path)) == [(_input_id(line), outcome)]
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_while_settling_still_ends_each_line_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its last write runs whole in ``finally``: no line is left with half a batch."""
+    root, journal = _scripted_agent(tmp_path, ScriptedProvider())
+    provider = ScriptedProvider(replies=[reply("held")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    helper, helper_journal = _scripted_agent(tmp_path, provider, name="helper")
+    first, second = _sent_line("first", recipient="helper"), _sent_line("second")
+    async with journal, root, helper_journal, helper:
+        receipts = main_module.Receipts(root=root)
+        _receive_and_submit(receipts, first, to=helper)
+        receipts.receive(_input_id(second))
+        _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+        # A runtime that will not quit in time: its line waits for the deadline.
+        quits: list[RuntimeEvent] = []
+        push = helper.runtime.push
+        monkeypatch.setattr(helper.runtime, "push", quits.append)
+        try:
+            settling = asyncio.create_task(_settled(receipts, helper))
+            _ = await asyncio.sleep(0)
+            for _cancel in range(2):
+                _ = settling.cancel()
+                _ = await asyncio.sleep(0)
+            with pytest.raises(asyncio.CancelledError):
+                await settling
+        finally:
+            monkeypatch.setattr(helper.runtime, "push", push)
+            for each in quits:
+                push(each)
+
+    assert _ended(_journaled(journal.path)) == [
+        (_input_id(first), "stopped"),
+        (_input_id(second), "stopped"),
+    ]
+
+
+_TAKEN: Final = AgentMessage(
+    sender="ada@x.y",
+    content="hi",
+    extra={"author": "ada@x.y", "input": "i1"},
+)
+_RECEIVED: Final = UncategorizedRecord(kind="message_received", payload={"input": "i1"})
+_TAKEN_ENDED: Final = UncategorizedRecord(
+    kind="message_ended",
+    payload={"input": "i1", "outcome": "answered"},
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("history", "stopped"),
+    [
+        ((_RECEIVED, _TAKEN), [("i1", "stopped")]),
+        # Received, never taken: it waited behind a slash line, or held mid-stream.
+        ((_RECEIVED,), [("i1", "stopped")]),
+        # A clear since hides the line from the window a resume restores.
+        ((_RECEIVED, _TAKEN, ContextClear(system_prompt="S")), [("i1", "stopped")]),
+        # Before receipts: a line with no receipt is no evidence it went unanswered.
+        ((_TAKEN, AssistantMessage(content="ok")), []),
+        ((_TAKEN, AssistantMessage(content="ok"), _TAKEN_ENDED), []),
+        ((_RECEIVED, _TAKEN, AssistantMessage(content="ok"), _TAKEN_ENDED), []),
+        (
+            (
+                _RECEIVED,
+                _TAKEN,
+                AssistantMessage(content="ok"),
+                _TAKEN_ENDED,
+                ContextClear(system_prompt="S", history=(_TAKEN,)),
+            ),
+            [],
+        ),
+    ],
+    ids=[
+        "cut-off",
+        "never-taken",
+        "hidden-by-a-clear",
+        "before-receipts",
+        "ended-before-receipts",
+        "ended",
+        "ended-then-restated-by-a-compaction",
+    ],
+)
+async def test_a_resume_ends_stopped_each_line_the_last_process_never_ended(
+    opened: _Opened,
+    *,
+    history: tuple[SessionRecord, ...],
+    stopped: list[tuple[str, str]],
+) -> None:
+    opened.history = list(history)
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        _ = await relay.seen(_is("settings"))
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert _ended(_journaled(opened.flags[0].session)) == [*_ended(history), *stopped]
+    assert _stored_ended(server) == [
+        {"input": each, "outcome": outcome}
+        for each, outcome in [*_ended(history), *stopped]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_ending_the_last_process_journaled_is_stored_before_any_new_line(
+    opened: _Opened,
+) -> None:
+    """Its process ended before the upload its save asked for; no line need come."""
+    opened.history = [_RECEIVED, _TAKEN, AssistantMessage(content="ok"), _TAKEN_ENDED]
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        _ = await relay.seen(_is("settings"))
+        stored = await asyncio.to_thread(_stored_ended_soon, server)
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert stored == [{"input": "i1", "outcome": "answered"}]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_stores_stopped_for_a_line_a_child_still_works_on(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child is quit before its line is settled, so it cannot answer after."""
+    provider = ScriptedProvider(replies=[reply("too late")], stream_calls=True)
+    hold = asyncio.Event()
+    provider.hold = hold
+
+    class Released(Publisher):
+        @override
+        async def caught_up(self) -> None:
+            # Released just before the last upload, the reply would be taken in.
+            hold.set()
+            _ = await _eventually(helper, lambda: helper.runtime.model_call is None)
+            await super().caught_up()
+
+    monkeypatch.setattr(main_module, "Publisher", Released)
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        _ = await relay.seen(_is("settings"))
+        assert opened.team is not None
+        helper = Agent(
+            model=provider["scripted"],
+            tool_context=ToolContext(cwd=opened.folder),
+        )
+        async with helper:
+            _ = opened.team.join(helper, label="helper", parent="Agent")
+            sent = await relay.send("UserMessage", _line("status?"), recipient="helper")
+            _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+            await relay.close(CLOSE_ENDED)
+            _ = await _exited(task)
+            said = [r for r in helper.session if isinstance(r, AssistantMessage)]
+
+    assert _stored_ended(server) == [{"input": str(sent), "outcome": "stopped"}]
+    assert said == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_settles_a_line_a_child_works_on_while_the_journal_is_open(
+    opened: _Opened,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A SIGTERM cancels the serve; the child would close only after the root's journal."""
+    provider = ScriptedProvider(replies=[reply("never sent")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    caplog.set_level(logging.ERROR, logger="asyncio")
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        assert opened.team is not None
+        helper = Agent(
+            model=provider["scripted"],
+            tool_context=ToolContext(cwd=opened.folder),
+        )
+        async with helper:
+            _ = opened.team.join(helper, label="helper", parent="Agent")
+            sent = await relay.send("UserMessage", _line("status?"), recipient="helper")
+            _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+            _ = task.cancel()
+            _ = await asyncio.gather(task, return_exceptions=True)
+
+    assert _ended(_journaled(opened.flags[0].session)) == [(str(sent), "stopped")]
+    assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_waits_for_a_reply_a_child_takes_in_before_its_quit(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its line ends as the child's journal says it did: answered, not stopped."""
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        assert opened.team is not None
+        helper = Agent(
+            model=ScriptedProvider()["scripted"],
+            tool_context=ToolContext(cwd=opened.folder),
+        )
+        _answering_before_quit(helper, monkeypatch)
+        async with helper:
+            _ = opened.team.join(helper, label="helper", parent="Agent")
+            sent = await relay.send("UserMessage", _line("status?"), recipient="helper")
+            _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+            _ = task.cancel()
+            _ = await asyncio.gather(task, return_exceptions=True)
+            said = [
+                r.content for r in helper.session if isinstance(r, AssistantMessage)
+            ]
+
+    assert _ended(_journaled(opened.flags[0].session)) == [(str(sent), "answered")]
+    assert said == ["answered"]
+
+
+@dataclass(slots=True, kw_only=True)
+class _Down(_Server):
+    """A server whose every append of records fails, as before a first upload lands."""
+
+    @override
+    def append_records(
+        self,
+        session_id: UUID,
+        *,
+        name: str,
+        manifest: ManifestBody,
+        records: Sequence[RecordBody],
+    ) -> object:
+        del session_id, name, manifest, records
+        raise ClientError("POST records -> 503", status_code=503)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_before_any_upload_landed_continues_the_same_journal(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No part is stored yet: a new folder would orphan the receipts the first wrote."""
+    monkeypatch.setattr(publisher, "retry_delays", lambda: itertools.repeat(0.01))
+    monkeypatch.setattr(main_module, "_STOPPED_SEC", 0.2)
+    opened.replies = [reply("hello")]
+    async with (
+        _relayed() as relay,
+        _serving(relay, server=_Down(version=1)) as (task, _),
+    ):
+        _ = await relay.seen(_is("settings"))
+        sent = await relay.send("UserMessage", _line("hi"))
+        _ = await relay.seen(_is("event", event="ModelResponseCompleted"))
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        _ = await relay.seen(_is("settings"))
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert opened.flags[1].session == opened.flags[0].session
+    assert _stored_ended(server) == [{"input": str(sent), "outcome": "answered"}]
+
+
+@pytest.mark.asyncio
+async def test_a_journal_that_cannot_take_a_receipt_ends_the_process(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A line it could not record is not taken on: the process says why, and exits 1."""
+    append = JsonlJournal.append
+
+    def full(self: JsonlJournal, *records: SessionRecord) -> None:
+        if any(
+            isinstance(r, UncategorizedRecord) and r.kind == "message_received"
+            for r in records
+        ):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        append(self, *records)
+
+    monkeypatch.setattr(JsonlJournal, "append", full)
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        _ = await relay.send("UserMessage", _line("hi"))
+        code = await _exited(task)
+
+    assert code == 1
+    assert "No space left on device" in capsys.readouterr().err
+    del opened
+
+
+@pytest.mark.asyncio
+async def test_a_torn_last_end_reads_as_none_and_the_line_ends_stopped_once(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A batch cut by a kill leaves each line whole or torn: a torn one is no record."""
+    del opened
+    folder = uuid4()
+    journal = tmp_path / str(_SESSION) / str(folder) / "session.jsonl"
+    journal.parent.mkdir(parents=True)
+    torn = record_line(_ended_record("i1", "answered"))
+    journal.write_bytes(record_line(_RECEIVED) + torn[: len(torn) // 2])
+    choice = JournalChoice(
+        path=journal,
+        part=f"{folder}.jsonl",
+        start=0,
+        restored=False,
+    )
+    monkeypatch.setattr(main_module, "_journal", partial(_chosen, choice))
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert _ended(_journaled(journal)) == [("i1", "stopped")]
+
+
+def _ended_record(sent: str, outcome: str) -> UncategorizedRecord:
+    """Return the record of the input ``sent`` ending as ``outcome``."""
+    return UncategorizedRecord(
+        kind="message_ended",
+        payload={"input": sent, "outcome": outcome},
+    )
+
+
+_RECEIVER: Final = f"""\
+import asyncio, os, sys
+from pathlib import Path
+
+from {main_module.__name__} import Receipts
+from {Agent.__module__} import Agent
+from {JsonlJournal.__module__} import JsonlJournal
+from {ScriptedProvider.__module__} import ScriptedProvider
+from {ToolContext.__module__} import ToolContext
+
+
+async def main() -> None:
+    path = Path(sys.argv[1])
+    journal = JsonlJournal(path)
+    agent = Agent(
+        model=ScriptedProvider()["scripted"],
+        journal=journal,
+        tool_context=ToolContext(cwd=path.parent),
+        system_prompt="S",
+    )
+    async with journal, agent:
+        Receipts(root=agent).receive(sys.argv[2])
+        await asyncio.Event().wait()
+
+
+asyncio.run(main())
+"""
+"""A process that receives one line, as an agent process does, then waits to be killed."""
+
+
+# On the pattern of sagent's ``_holder`` test of a journal's holder: a small script in
+# a process of its own, ended by SIGKILL, so no shutdown of its runs. Its wait for the
+# receipt is a wait on the process, so one that died first fails at once.
+def _killed_once_received(script: Path, journal: Path) -> int:
+    """Run ``script`` on ``journal`` until its receipt is in the file; SIGKILL it."""
+    deadline = time.monotonic() + 60
+    with subprocess.Popen(  # noqa: S603 -- This interpreter and a test-owned script.
+        [sys.executable, str(script), str(journal), "i1"],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    ) as receiver:
+        try:
+            while not (
+                journal.exists() and b"message_received" in journal.read_bytes()
+            ):
+                assert time.monotonic() < deadline
+                try:
+                    ended = receiver.wait(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    continue
+                raise AssertionError(f"the receiver ended first, with {ended}")
+        finally:
+            receiver.kill()
+            code = receiver.wait(timeout=5)
+    return code
+
+
+@pytest.mark.cli_python_subprocess
+@pytest.mark.asyncio
+async def test_a_line_a_killed_process_received_ends_stopped_once_at_the_next(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Only the receipt on disk says the line came; SIGKILL runs no shutdown."""
+    del opened
+    folder = uuid4()
+    journal = tmp_path / str(_SESSION) / str(folder) / "session.jsonl"
+    journal.parent.mkdir(parents=True)
+    script = tmp_path / "receiver.py"
+    script.write_text(_RECEIVER)
+    code = await asyncio.to_thread(_killed_once_received, script, journal)
+    assert code == -signal.SIGKILL
+    assert (_received(_journaled(journal)), _ended(_journaled(journal))) == (["i1"], [])
+
+    choice = JournalChoice(
+        path=journal,
+        part=f"{folder}.jsonl",
+        start=0,
+        restored=False,
+    )
+    monkeypatch.setattr(main_module, "_journal", partial(_chosen, choice))
+    stored: list[list[object]] = []
+    for _resume in range(2):
+        async with _relayed() as relay, _serving(relay) as (task, server):
+            _ = await relay.seen(_is("settings"))
+            await relay.close(CLOSE_ENDED)
+            _ = await _exited(task)
+        stored.append(_stored_ended(server))
+
+    assert _ended(_journaled(journal)) == [("i1", "stopped")]
+    assert stored == [[{"input": "i1", "outcome": "stopped"}]] * 2
+
+
 def test_knowops_effort_turns_thinking_on_where_it_cannot_be_off(
     tmp_path: Path,
 ) -> None:
@@ -1161,6 +2003,8 @@ async def test_a_line_from_chat_is_the_authors_and_the_agent_answers_it(
         said = [
             r for r in opened.agent.session.history() if isinstance(r, AgentMessage)
         ]
+        # Uploaded as it ends, not at the next line or the stop.
+        stored = await asyncio.to_thread(_stored_ended_soon, server)
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
@@ -1168,6 +2012,11 @@ async def test_a_line_from_chat_is_the_authors_and_the_agent_answers_it(
         ("ada@x.y", "hi", {"author": "ada@x.y", "input": str(sent)}),
     ]
     assert "AgentMessage" in [r.kind for r in server.stored]
+    # Received, then ended, each journaled; the end stored as the record Chat reads.
+    records = _journaled(opened.flags[0].session)
+    assert _received(records) == [str(sent)]
+    assert _ended(records) == [(str(sent), "answered")]
+    assert stored == [{"input": str(sent), "outcome": "answered"}]
 
 
 async def _completed(relay: _Relay, responses: int) -> None:
@@ -1503,8 +2352,11 @@ async def test_another_session_s_agent_is_asked_and_answered_through_the_server(
 @pytest.mark.asyncio
 async def test_a_person_s_line_reaches_the_agent_it_names_or_says_none_took_it(
     opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with _relayed() as relay, _serving(relay) as (task, _):
+    # The helper's stand-in runtime never runs, so the stop waits its quit out.
+    monkeypatch.setattr(main_module, "_STOPPED_SEC", 0.05)
+    async with _relayed() as relay, _serving(relay) as (task, server):
         _ = await relay.seen(_is("settings"))
         assert opened.team is not None
         helper = Agent(
@@ -1514,12 +2366,21 @@ async def test_a_person_s_line_reaches_the_agent_it_names_or_says_none_took_it(
         _ = opened.team.join(helper, label="helper", parent="Agent")
         pushed: list[object] = []
         opened.monkeypatch.setattr(helper.runtime, "push", pushed.append)
-        _ = await relay.send("UserMessage", _STATUS, recipient="helper")
-        _ = await relay.send("UserMessage", _STATUS, recipient="ghost")
+        held = await relay.send("UserMessage", _STATUS, recipient="helper")
+        ghost = await relay.send("UserMessage", _STATUS, recipient="ghost")
         said = await relay.seen(_is("event", event="CommandOutput"))
+        # Uploaded at once, though no turn ran to save the journal.
+        stored = await asyncio.to_thread(_stored_ended_soon, server)
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
+    # The line no agent took ends failed; the helper's, which its stand-in runtime
+    # never ends, is stopped as the process stops.
+    assert _ended(_journaled(opened.flags[0].session)) == [
+        (str(ghost), "failed"),
+        (str(held), "stopped"),
+    ]
+    assert stored == [{"input": str(ghost), "outcome": "failed"}]
     assert [
         (m.sender, m.recipient, m.content)
         for m in pushed
@@ -2413,6 +3274,7 @@ async def test_an_input_that_does_not_read_is_answered_as_an_error(
     assert (told["text"], told["tone"]) == (error_text(unread.value), "error")
     # The halt sent after it, then the stop's own.
     assert opened.halts == 2
+    assert _ended(_journaled(opened.flags[0].session)) == [(str(sent), "failed")]
 
 
 @pytest.mark.asyncio
@@ -2728,6 +3590,31 @@ async def test_a_stop_ends_the_process_when_its_turn_will_not_halt_in_time(
         code = await _exited(task)
 
     assert halting.is_set()
+    assert code == 0
+    del opened
+
+
+@pytest.mark.asyncio
+async def test_a_stop_ends_the_process_when_its_last_upload_will_not_finish_in_time(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uploading = asyncio.Event()
+
+    class Stuck(Publisher):
+        @override
+        async def caught_up(self) -> None:
+            uploading.set()
+            _ = await asyncio.Event().wait()
+
+    monkeypatch.setattr(main_module, "Publisher", Stuck)
+    monkeypatch.setattr(main_module, "_STOPPED_SEC", 0.05)
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        await relay.close(CLOSE_ENDED)
+        code = await _exited(task)
+
+    assert uploading.is_set()
     assert code == 0
     del opened
 
@@ -3192,6 +4079,50 @@ async def test_a_halt_from_chat_halts_while_a_slash_line_runs_and_a_line_waits_i
         _ = await _exited(task)
 
     assert (halts_meanwhile, messages_meanwhile) == (1, None)
+
+
+@pytest.mark.asyncio
+async def test_a_line_still_waiting_behind_a_slash_line_as_the_process_ends_ends_stopped(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+
+    async def endless(self: Commands, line: str) -> bool:
+        del self, line
+        started.set()
+        _ = await asyncio.Event().wait()
+        return False
+
+    caught_up: list[list[object]] = []
+    server = _Server(version=1)
+
+    class Recorded(Publisher):
+        @override
+        async def caught_up(self) -> None:
+            await super().caught_up()
+            caught_up.append(_stored_ended(server))
+
+    monkeypatch.setattr(Commands, "__call__", endless)
+    monkeypatch.setattr(main_module, "Publisher", Recorded)
+    async with _relayed() as relay, _serving(relay, server=server) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        _ = await relay.send("Command", {"line": "/login"})
+        async with asyncio.timeout(5):
+            _ = await started.wait()
+        waiting = await relay.send("UserMessage", _line("hi"))
+        # Read after the line, so the line is queued by then.
+        _ = await relay.send("ModelHalt", {"py/object": "ModelHalt"})
+        _ = await relay.seen(_is("event", event="ModelHalt"))
+        # Received before it waits: a kill now still leaves its id on disk.
+        received = _received(_journaled(opened.flags[0].session))
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert _ended(_journaled(opened.flags[0].session)) == [(str(waiting), "stopped")]
+    # Settled before the stop's last upload: stored by the time that upload is done.
+    assert caught_up == [[{"input": str(waiting), "outcome": "stopped"}]]
+    assert received == [str(waiting)]
 
 
 @pytest.mark.asyncio

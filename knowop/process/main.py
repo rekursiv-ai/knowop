@@ -32,8 +32,8 @@ tab has is refused before a session opens, and a named run whose chat cannot be
 placed exits 1. An unnamed one that cannot be placed runs unplaced.
 
 Exit codes: 0 after a stop, its time limit, a screen's quit or a ``/quit``, and
-once a daemon's start has its agent up; 1 for a start error, a refused key, a revoked host or
-a session that is gone; 2 for a refused command; 3 when another process holds the
+once a daemon's start has its agent up; 1 for a start error, a refused key, a revoked host,
+a session that is gone or a journal it cannot write; 2 for a refused command; 3 when another process holds the
 session, continued it elsewhere, or holds its journal; 4 when a daemon's start went
 10 minutes without its socket; 130 on Ctrl+C or SIGTERM. An action exits as sagent's
 command does.
@@ -42,10 +42,10 @@ command does.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Final, Literal, Protocol, TypedDict, cast
 from uuid import UUID, uuid4
 
 import asyncio
@@ -59,11 +59,17 @@ import resource
 import subprocess
 import sys
 
+from sagent.agent.agent import Agent
 from sagent.journal.jsonl import JournalInUseError
 from sagent.journal.types import (
     AgentMessage,
     Attachment,
+    Cancelled,
+    Failed,
+    Outcome,
+    Succeeded,
     ToolMessage,
+    UncategorizedRecord,
     UncategorizedToolResult,
     now_timestamp,
     pairings,
@@ -71,6 +77,7 @@ from sagent.journal.types import (
 from sagent.model.exceptions import UnknownProviderError
 from sagent.providers.catalog import ModelCatalog, cache_key, listings
 from sagent.runtime import types
+from sagent.runtime.types import SessionCompacted
 from sagent.tools.agent_spawn import AgentSpawn
 from sagent.tools.function import tool
 from sagent.tools.recall import Recall
@@ -158,7 +165,6 @@ if TYPE_CHECKING:
     )
     from datetime import timedelta
 
-    from sagent.agent.agent import Agent
     from sagent.agent.team import Team
     from sagent.journal.types import SessionRecord
     from sagent.model.capability import ThinkingEffort
@@ -176,6 +182,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KNOWOP_EFFORT",
+    "Receipts",
     "ServeClient",
     "agent_tools",
     "delivering",
@@ -462,17 +469,19 @@ async def delivering(
     commands: Awaitable[Commands],
     publisher: Publisher,
     canvas: CanvasTools,
+    receipts: Receipts,
     allowed: Allowed | None = None,
 ) -> AsyncGenerator[asyncio.Future[Ended]]:
     """Deliver each input to the agent, as its kind says, while the block runs.
 
     A halt halts the turn at once; one for ``all`` halts every agent of the team. An
     agent's message from another session goes to the team at once, booked as its
-    sender booked it. A person's line is pushed as a message from its author to the
-    agent it names, and a slash line runs in ``commands``, each in its turn after the
-    slash line before it; a ``/spawn`` line (:data:`SPAWN`) spawns its agent from the
-    root, with no turn of the root's model, while the lines after it run on. A line
-    that names the canvas it was sent from moves the canvas tools to it as it arrives.
+    sender booked it. A person's line is received in ``receipts`` as it arrives, then
+    pushed as a message from its author to the agent it names, and a slash line runs
+    in ``commands``, each in its turn after the slash line before it; a ``/spawn``
+    line (:data:`SPAWN`) spawns its agent from the root, with no turn of the root's
+    model, while the lines after it run on. A line that names the canvas it was sent
+    from moves the canvas tools to it as it arrives.
 
     Args:
       inputs: The inputs, as they come down the socket.
@@ -483,6 +492,8 @@ async def delivering(
         it did; awaited at the first slash line.
       publisher: Says what does not read, and sends the settings a slash line changed.
       canvas: The session's canvas tools, which act on the canvas Chat named last.
+      receipts: Journals each line as received, and how it ends; a line still
+        waiting as the block ends stays open there, for its caller to settle.
       allowed: The only slash lines a remote agent runs, ``/spawn`` too; ``None`` on
         a person's own host, which runs every one.
 
@@ -503,6 +514,7 @@ async def delivering(
                 publisher=publisher,
                 lines=lines,
                 canvas=canvas,
+                receipts=receipts,
             ),
         ),
         asyncio.create_task(
@@ -514,6 +526,7 @@ async def delivering(
                 publisher=publisher,
                 quit_ran=quit_ran,
                 spawning=spawning,
+                receipts=receipts,
                 allowed=allowed,
             ),
         ),
@@ -716,6 +729,115 @@ class Ended:
     has before it ends."""
 
 
+type _Ending = Literal["answered", "failed", "stopped"]
+"""What became of a line from Chat, as its ``message_ended`` record says."""
+
+type _Open = asyncio.Future[Outcome[SessionCompacted] | Outcome[None]] | _Ending | None
+"""Where an open line stands: received, submitted (its runtime's future), or ended
+with an end the journal has not yet taken."""
+
+
+@dataclass(slots=True, kw_only=True)
+class Receipts:
+    """Each line from Chat this process received, journaled on the root as it ends.
+
+    Nothing existing keeps this: a runtime's futures are its own and die with it, a
+    line waiting behind a slash line is in no runtime yet, and the publisher only
+    uploads. The root's journal, open for the whole process, keeps each line's start
+    and end, and a resume reads them back from it.
+
+    ``message_received`` is written, and flushed, as the line arrives, before it
+    waits for any agent: received by this process, not yet taken by one (the
+    ``AgentMessage``'s ``extra["input"]`` says that). A line the server accepted
+    that this process never received is outside it. ``message_ended`` follows once:
+    ``answered``, ``failed`` or ``stopped``. An ``answered`` is not ordered against
+    a child's journal: the root's record may reach the server before the child's
+    reply does.
+
+    A journal that refuses a record resolves :attr:`broken`, and the process ends:
+    it no longer keeps what it receives. An end it refused stays open, to be written
+    as it ended when the process settles.
+    """
+
+    root: Agent
+    open: dict[str, _Open] = field(default_factory=dict[str, _Open])
+    """Each line received and not ended, by its input, and where it stands."""
+
+    broken: asyncio.Future[Ended] = field(default_factory=asyncio.Future[Ended])
+    """Resolved, saying why, once the journal refuses a record."""
+
+    def receive(self, sent: str) -> None:
+        """Journal the input ``sent`` as received; it is open until it ends."""
+        self.open[sent] = None
+        _ = self._journal(_record("message_received", {"input": sent}))
+
+    def submit(self, message: AgentMessage, *, to: Agent) -> None:
+        """Send the received ``message`` to ``to``; it ends as that runtime ends it."""
+        sent = _input(message)
+        ended = to.runtime.submit(message)
+        self.open[sent] = ended
+        ended.add_done_callback(partial(_ended_by, self, sent))
+
+    def end(self, sent: str, ending: _Ending) -> None:
+        """Journal the open input ``sent`` as ended so; one ended already stays."""
+        if sent not in self.open:
+            return
+        self.open[sent] = ending
+        if self._journal(_record("message_ended", {"input": sent, "outcome": ending})):
+            del self.open[sent]
+
+    # Each runtime is quit first, as closing it would later: one still at work could
+    # otherwise answer a line already ended ``stopped``. The lines are taken out
+    # first, so a callback that comes meanwhile writes nothing; the one write is in
+    # ``finally``, so a cancel or a spent deadline cannot skip it, and it has no await
+    # a second cancel could cut.
+    async def settle(self, *, quiesce: Iterable[Agent], by: float) -> None:
+        """Quit each agent of ``quiesce``; then end every open line, in one write.
+
+        Args:
+          quiesce: The agents whose runtimes may hold an open line.
+          by: When, on the running loop's clock, to stop waiting for those runtimes;
+            a line one has not ended by then ends ``stopped``.
+
+        """
+        settling, self.open = self.open, dict[str, _Open]()
+        for agent in quiesce:
+            agent.runtime.push(types.SessionQuit())
+        waited = [e for e in settling.values() if isinstance(e, asyncio.Future)]
+        try:
+            if waited:
+                loop = asyncio.get_running_loop()
+                _ = await asyncio.wait(waited, timeout=max(by - loop.time(), 0))
+        finally:
+            _ = self._journal(
+                *(
+                    _record("message_ended", {"input": sent, "outcome": _settled(at)})
+                    for sent, at in settling.items()
+                ),
+            )
+
+    # The save writes what the runtime added first, as sagent's own turn-stop note
+    # waits for it, and asks for the upload, which reads the journal once its task
+    # runs: the records are in it by then.
+    def _journal(self, *records: UncategorizedRecord) -> bool:
+        """Append ``records`` to the root's journal in one flushed write; return whether it took them."""
+        self.root.runtime.publish(types.SessionSaveDue())
+        journal = self.root.session.journal
+        try:
+            journal.append(*records)
+            journal.flush()
+        except OSError as error:
+            if not self.broken.done():
+                self.broken.set_result(
+                    Ended(
+                        code=1,
+                        reason=f"Error: the session's journal cannot be written: {error}",
+                    ),
+                )
+            return False
+        return True
+
+
 # A process that could not read the schema still starts. Its set then names no
 # setting, and changes none: under a person's own key the server would take settings
 # an agent's tool may not change.
@@ -757,17 +879,30 @@ def _answer(said: str | Picture) -> str | _Answer:
 
 
 # A process that continues a session is told no canvas again until a tab reloads, so
-# the one its restored lines named last stands until a line names another. Run on a
-# worker thread, as the publisher reads the journal: a long one is read from its file.
-def _last_told(records: Iterable[SessionRecord]) -> UUID | None:
-    """Return the canvas the newest line of ``records`` named, if any named one."""
-    told = [
-        canvas
-        for record in records
-        if isinstance(record, AgentMessage)
-        and (canvas := told_canvas(record)) is not None
-    ]
-    return told[-1] if told else None
+# the one its restored lines named last stands until a line names another. Every
+# window is read for the receipts: a clear or a compaction hides a line from the last.
+# A line with no receipt, as one before receipts, is no evidence it went unanswered.
+# Run on a worker thread, as the publisher reads the journal: a long one is read from
+# its file, once.
+def _read_back(records: Iterable[SessionRecord]) -> tuple[UUID | None, list[str]]:
+    """Return the canvas the newest line of ``records`` named, and the lines unended."""
+    told: UUID | None = (
+        None  # pragma: no mutate[truthiness] -- Its one reader reads only its truth.
+    )
+    received: dict[str, None] = {}
+    for record in records:
+        if isinstance(record, AgentMessage):
+            told = told_canvas(record) or told
+        elif (
+            isinstance(record, UncategorizedRecord)
+            and record.kind == "message_received"
+        ):
+            received[from_plain(record.payload["input"], str)] = (
+                None  # pragma: no mutate[truthiness] -- An ordered set: values unread.
+            )
+        elif isinstance(record, UncategorizedRecord) and record.kind == "message_ended":
+            _ = received.pop(from_plain(record.payload["input"], str), None)
+    return told, list(received)
 
 
 # An agent holds its team's sockets, journals and tools' pipes, and launchd starts every
@@ -962,7 +1097,7 @@ async def _restored_live(
     # default is set for a session with no records yet alone: given at each start,
     # it would undo a person's ``/model`` at every restart. A flag naming the model
     # or the effort is the person's own choice, and wins.
-    fresh = not (choice.start or choice.restored) and not any(
+    fresh = not (choice.start or choice.restored or choice.path.exists()) and not any(
         name == "model" or name.endswith("effort") for name, _ in given
     )
     # Each tool the agent runs here inherits it: ``knowop watch-pr`` and ``knowop
@@ -1129,10 +1264,13 @@ async def _live(
     # The agent runs from ``opened`` on, so nothing is awaited before the publisher
     # listens: what the agent says meanwhile, its first idle among it, would reach no
     # viewer. The journal is read then, off the loop, and before any line is delivered.
-    canvas.canvas_id = (
-        await asyncio.to_thread(_last_told, o.agent.session.history())
-        or canvas.canvas_id
-    )
+    told, unended = await asyncio.to_thread(_read_back, o.agent.session.history())
+    canvas.canvas_id = told or canvas.canvas_id
+    # The process that received these died before it ended them. The save that writes
+    # their ends also asks for the upload of any end it journaled and never uploaded,
+    # which would else wait for the next line. Nothing runs them: nothing is waited.
+    receipts = Receipts(root=o.agent, open=dict.fromkeys(unended))
+    await receipts.settle(quiesce=(), by=0)
     # Chat is the user an agent's send to ``user`` reaches. At a terminal the screen
     # takes it over as it builds (``Views``), and prints it there.
     o.team.to_user = publisher.to_user
@@ -1163,6 +1301,9 @@ async def _live(
         root=o.agent.runtime.tool_context.label,
     )
     o.team.relay = relay
+    loop = asyncio.get_running_loop()
+    # When the stop's halt, settling and last upload give up, once it is known.
+    stop_by = math.inf
     try:
         async with (
             HostFollower(
@@ -1174,49 +1315,64 @@ async def _live(
                 keep=o.links,
             ) as hosts,
             relay,
-            delivering(
-                socket.inputs(),
-                agent=o.agent,
-                team=o.team,
-                relay=relay,
-                commands=commands,
-                publisher=publisher,
-                canvas=canvas,
-                allowed=allowed,
-            ) as quit_ran,
         ):
-            for member in {o.agent, *o.team.values()}:
-                tool_ = member.tools.get("RemoteTool")
-                if isinstance(tool_, RemoteTool):
-                    member.runtime.tools[tool_.name] = hosts.tool(tool_)
-            screen = (
-                [
-                    _quit_at_screen(
-                        run(
-                            o.agent,
-                            catalog=o.catalog,
-                            team=o.team,
-                            history=history,
-                            show_thinking=o.screen.show_thinking,
-                            theme=o.theme,
-                            commands=build,
-                        ),
-                    ),
-                ]
-                if tui
-                else []
-            )
-            ended = await first_done(
-                _closed(socket),
-                quit_ran,
-                _upload_ended(publisher),
-                *screen,
-                *([] if time_limit is None else [_timed_out(time_limit)]),
-            )
+            try:
+                async with delivering(
+                    socket.inputs(),
+                    agent=o.agent,
+                    team=o.team,
+                    relay=relay,
+                    commands=commands,
+                    publisher=publisher,
+                    canvas=canvas,
+                    receipts=receipts,
+                    allowed=allowed,
+                ) as quit_ran:
+                    for member in {o.agent, *o.team.values()}:
+                        tool_ = member.tools.get("RemoteTool")
+                        if isinstance(tool_, RemoteTool):
+                            member.runtime.tools[tool_.name] = hosts.tool(tool_)
+                    screen = (
+                        [
+                            _quit_at_screen(
+                                run(
+                                    o.agent,
+                                    catalog=o.catalog,
+                                    team=o.team,
+                                    history=history,
+                                    show_thinking=o.screen.show_thinking,
+                                    theme=o.theme,
+                                    commands=build,
+                                ),
+                            ),
+                        ]
+                        if tui
+                        else []
+                    )
+                    ended = await first_done(
+                        _closed(socket),
+                        quit_ran,
+                        _upload_ended(publisher),
+                        receipts.broken,
+                        *screen,
+                        *([] if time_limit is None else [_timed_out(time_limit)]),
+                    )
+                    stop_by = loop.time() + _STOPPED_SEC
+                    if ended.stopped:
+                        with contextlib.suppress(TimeoutError):
+                            async with asyncio.timeout_at(stop_by):
+                                await _halted(o.agent)
+            finally:
+                # No line is received from here on, after an end or a cancel (a
+                # SIGTERM). Each still open ends now, while the root's journal is
+                # open (a child closes after it) and before the last upload.
+                await receipts.settle(
+                    quiesce={o.agent, *o.team.values()},
+                    by=min(stop_by, loop.time() + _STOPPED_SEC),
+                )
             if ended.stopped:
                 with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(_STOPPED_SEC):
-                        await _halted(o.agent)
+                    async with asyncio.timeout_at(stop_by):
                         await publisher.caught_up()
             return ended
     finally:
@@ -1355,6 +1511,7 @@ async def _delivered(
     publisher: Publisher,
     lines: asyncio.Queue[AgentMessage | Command],
     canvas: CanvasTools,
+    receipts: Receipts,
 ) -> None:
     """Halt at each halt and hand each agent's message on as it comes; queue the rest."""
     async for sent in inputs:
@@ -1362,6 +1519,8 @@ async def _delivered(
             message = input_message(sent)
         except ValueError as error:
             publisher.print_output(CommandOutput(text=error_text(error), tone="error"))
+            receipts.receive(str(sent.id))
+            receipts.end(str(sent.id), "failed")
             continue
         # A root's halt leaves its sub-agents' calls running, each on a runtime of
         # its own; one for ``all``, the server's when the owner can no longer pay,
@@ -1374,6 +1533,7 @@ async def _delivered(
         else:
             if isinstance(message, AgentMessage):
                 canvas.canvas_id = told_canvas(message) or canvas.canvas_id
+                receipts.receive(_input(message))
             lines.put_nowait(message)
 
 
@@ -1386,6 +1546,7 @@ async def _ran(
     publisher: Publisher,
     quit_ran: asyncio.Future[Ended],
     spawning: set[asyncio.Task[None]],
+    receipts: Receipts,
     allowed: Allowed | None,
 ) -> None:
     """Run each line and slash line in turn; resolve ``quit_ran`` once a ``/quit`` runs."""
@@ -1400,8 +1561,9 @@ async def _ran(
                         tone="error",
                     ),
                 )
+                receipts.end(_input(message), "failed")
             else:
-                named.runtime.push(message)
+                receipts.submit(message, to=named)
             continue
         if _SPAWN_LINE.match(message.line):
             _held(
@@ -1427,6 +1589,45 @@ async def _ran(
             # As a stop: a remote agent's folder goes as it ends, its journal too.
             quit_ran.set_result(Ended(code=0, stopped=True))
             return
+
+
+def _ended_by(
+    receipts: Receipts,
+    sent: str,
+    ended: asyncio.Future[Outcome[SessionCompacted] | Outcome[None]],
+) -> None:
+    """End the input ``sent`` in ``receipts`` as its runtime ended it."""
+    receipts.end(sent, _ending(ended.result()))
+
+
+def _settled(at: _Open) -> _Ending:
+    """Return how a line that stands at ``at`` as the process settles ended."""
+    if isinstance(at, str):
+        return at
+    if at is not None and at.done():
+        return _ending(at.result())
+    return "stopped"
+
+
+def _record(kind: str, payload: Mapping[str, PlainTree]) -> UncategorizedRecord:
+    """Return a record of a line's receipt or end, stamped now."""
+    return UncategorizedRecord(timestamp=now_timestamp(), kind=kind, payload=payload)
+
+
+def _ending(outcome: Outcome[SessionCompacted] | Outcome[None]) -> _Ending:
+    """Return what became of a line its runtime ended as ``outcome``."""
+    match outcome:
+        case Succeeded():
+            return "answered"
+        case Failed():
+            return "failed"
+        case Cancelled():
+            return "stopped"
+
+
+def _input(message: AgentMessage) -> str:
+    """Return the id of the input ``message`` came as, as ``input_message`` keeps it."""
+    return from_plain(message.extra["input"], str)
 
 
 def _held(
