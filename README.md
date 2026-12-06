@@ -39,6 +39,15 @@ host is started by that host's connect, and keeps running when the connect stops
 `knowop disconnect` revokes a host's connect and stops every agent process on it: those
 its connect started, and those started at a terminal there.
 
+An agent can also answer and read a thread of an external app, Slack for now:
+`AppSend` and `AppRead` run the `chat-thread` on `PATH`, which reads the app's
+credential (`SLACK_BOT_TOKEN`) from the environment. A run offers them unasked only
+when a connect started it and its environment, as its login shell sets it, holds
+`KNOWOP_APP_TOOLS_ACCOUNT` naming the account the session is held for: a chat bot's
+service account. Case is ignored, and an empty value names no one. No other run,
+one at a terminal included, gets them unless sagent's `--tools` names them. Calls to
+one thread run in the order made, except a call run in the background.
+
 A job can also run on a computer of your own: start it with `knowop connect --jobs`
 there, push your branch, and `knowop job submit --host NAME -- CMD` from the
 repository. That computer fetches the pushed commit into a fresh worktree and runs CMD
