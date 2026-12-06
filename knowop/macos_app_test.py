@@ -33,10 +33,10 @@ def _codesign(argv: Sequence[str]) -> tuple[int, str]:
 
 
 def _sign(argv: Sequence[str]) -> tuple[int, str]:
-    """Sign with codesign on macOS; elsewhere, where there is none, sign nothing."""
+    """Run sips and codesign on macOS; elsewhere, where there are none, do nothing."""
     if _DARWIN:
         return _codesign(argv)
-    assert argv[:2] == ["codesign", "--force"], argv
+    assert argv[0] in {"sips", "codesign"}, argv
     return 0, ""
 
 
@@ -64,6 +64,34 @@ def test_the_app_is_known_as_knowop_and_built_for_this_python(app: Path) -> None
     assert info["LSUIElement"] is True
 
 
+def test_the_app_shows_the_knowop_icon(app: Path) -> None:
+    """Settings lists the app by name and icon, as in Screen Recording."""
+    info = cast(
+        dict[str, str | bool],
+        plistlib.loads((app / "Contents" / "Info.plist").read_bytes()),
+    )
+
+    assert info["CFBundleIconFile"] == "AppIcon"
+    resources = sorted(p.name for p in (app / "Contents" / "Resources").iterdir())
+    assert "AppIcon.svg" not in resources
+    if _DARWIN:
+        icon = app / "Contents" / "Resources" / "AppIcon.icns"
+        assert icon.read_bytes()[:4] == b"icns"
+
+
+def test_an_app_sips_cannot_draw_an_icon_for_is_built_without_one(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refuse_sips(argv: Sequence[str]) -> tuple[int, str]:
+        return (1, "no SVG") if argv[0] == "sips" else _sign(argv)
+
+    macos_app.install(tmp_path / "KnowOp.app", refuse_sips)
+
+    assert (tmp_path / "KnowOp.app" / "Contents" / "Info.plist").is_file()
+    assert caplog.messages == ["KnowOp.app without its icon: sips said no SVG"]
+
+
 @pytest.mark.skipif(not _DARWIN, reason="macOS's codesign")
 def test_macos_verifies_the_app(app: Path) -> None:
     assert _codesign(["codesign", "--verify", "--strict", str(app)]) == (0, "")
@@ -78,7 +106,20 @@ def test_codesign_signs_the_staged_app_as_knowop(tmp_path: Path) -> None:
 
     macos_app.install(tmp_path / "KnowOp.app", record)
 
+    resources = tmp_path / ".staged-KnowOp.app" / "Contents" / "Resources"
     assert signed == [
+        [
+            "sips",
+            "-s",
+            "format",
+            "icns",
+            "-z",
+            "512",
+            "512",
+            str(resources / "AppIcon.svg"),
+            "--out",
+            str(resources / "AppIcon.icns"),
+        ],
         [
             "codesign",
             "--force",
@@ -90,6 +131,12 @@ def test_codesign_signs_the_staged_app_as_knowop(tmp_path: Path) -> None:
         ],
     ]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["KnowOp.app"]
+    info = cast(
+        dict[str, object],
+        plistlib.loads((tmp_path / "KnowOp.app/Contents/Info.plist").read_bytes()),
+    )
+    assert info["CFBundleIconFile"] == "AppIcon"
+    assert not (tmp_path / "KnowOp.app/Contents/Resources/AppIcon.svg").exists()
 
 
 def test_no_app_is_built_without_this_pythons_executable(

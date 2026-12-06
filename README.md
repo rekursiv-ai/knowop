@@ -93,11 +93,11 @@ loginctl enable-linger $USER` keeps it running after you log out; knowop says so
 Anywhere else, such as a pipe, a box or a service of your own, and with
 `--foreground`, `knowop connect` serves in the foreground until Ctrl-C.
 
-On macOS, `knowop connect` also shows the knowop mark in the menu bar: dimmed while
-a connect service here is not online, with a menu of each server you are logged in
-to, your hosts and their runs. It runs as one more launchd agent,
-`ai.rekursiv.knowop.menubar`, and goes with the last connect service. Quit stops
-every connect service here, then the menu bar, until the next login or `knowop
+On macOS, `knowop connect` also shows the knowop mark in the menu bar, with a menu
+saying whether this computer is connected, then each server you are logged in to,
+your hosts and their runs. It runs as one more launchd agent,
+`ai.rekursiv.knowop.menubar`, and goes with the last connect service. Quit KnowOp
+stops every connect service here, then the menu bar, until the next login or `knowop
 connect`; their hosts read offline meanwhile. It needs PyObjC, which installs with
 knowop on macOS; where this knowop's Python cannot import it (a checkout not synced
 since), `knowop connect` says so and installs no menu bar. `knowop status` says
@@ -242,7 +242,8 @@ Every command takes `--help`; `knowop run --help` and `knowop job submit --help`
 show the runner's own, and `knowop run -- --help` shows sagent's.
 
 knowop keeps a login per server it logs in or connects to, and every command uses
-the last one; `knowop status` shows each. A connect service signs in with its own
+the last one; `knowop status` shows each, and says why of one whose server could
+not be read, such as a local server since stopped. A connect service signs in with its own
 server's login, so this computer can serve `alpha` and another server at once. Each
 key is saved as a `trax` profile, and `trax`'s own current profile stays as it was:
 knowop never acts on a server it did not log in to.

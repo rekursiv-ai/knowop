@@ -2,25 +2,29 @@
 """Show knowop in the macOS menu bar: whether this computer is connected, and where.
 
 On macOS, ``knowop connect`` at a terminal starts ``knowop menubar`` beside its connect
-services, as a launchd agent of its own (:mod:`service`). It shows the knowop mark,
-dimmed while a connect service of this computer is not online, and a menu with each
-server knowop is logged in to: the account, its hosts and their live sessions, as
-``knowop status`` shows them, and a line that opens the server's web app. Every 10 s it
-reads ``knowop status --json`` from a process of its own, so a slow server never holds
-the menu bar and a knowop upgraded since gives the next answer. Quit stops this
-computer's connect services, then itself, until the next login or ``knowop connect``.
+services, as a launchd agent of its own (:mod:`service`). It shows the knowop mark for
+as long as it runs, and a menu: whether this computer is connected; each server knowop
+is logged in to, with the account, its hosts and their live sessions as ``knowop
+status`` shows them, and a line that opens the server's web app; then Quit KnowOp,
+there from the start. Every 10 s it reads ``knowop status --json`` from a process of
+its own, so a slow server never holds the menu bar and a knowop upgraded since gives
+the next answer. Quit stops this computer's connect services, then itself, until the
+next login or ``knowop connect``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NotRequired, Protocol, TypedDict, cast
+from urllib import parse
 
+import functools
 import importlib
 import subprocess
 import sys
 import threading
 
+from trackinizer.client.errors import ClientError
 from treekle import json_loads
 from wrapt import lazy_import
 
@@ -36,7 +40,7 @@ _appkit = lazy_import("AppKit")
 _helper = lazy_import("PyObjCTools.AppHelper")
 
 
-__all__ = ["Line", "Report", "problem", "run", "set_icon", "status", "view"]
+__all__ = ["ICON", "Line", "Report", "problem", "run", "set_icon", "status", "view"]
 
 
 _MARK: Final = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -48,7 +52,7 @@ _MARK: Final = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 </svg>"""
 """The knowop mark, as the web app's favicon draws it, in black: a template image."""
 
-_ICON: Final = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+ICON: Final = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#0b0c0e"/>
   <g fill="none" stroke="#f7f8f8" stroke-width="6.5" stroke-linecap="square"
      stroke-linejoin="round" transform="translate(12.8 12.8) scale(0.6)">
@@ -75,6 +79,8 @@ class _Login(TypedDict):
     server: str
     account: str | None
     hosts: list[_Host] | None
+    problem: NotRequired[str]
+    """Why the server could not be read; left out once it was."""
 
 
 class _Service(TypedDict):
@@ -105,21 +111,21 @@ class Line:
     url: str = ""
 
 
-def view(report: Report | None) -> tuple[bool, list[Line]]:
-    """Return whether this computer is connected, and the menu's lines.
+def view(report: Report | str) -> list[Line]:
+    """Return the menu's lines above Quit.
 
     Args:
-      report: ``knowop status --json``; ``None`` when it gave none, as before a login.
+      report: ``knowop status --json``; else why there is none, as before a login.
 
     Returns:
-      connected: Whether every connect service here that is on serves a host
-        its server shows online; never without one.
-      lines: A heading; then each login: its server and account, its hosts with
-        their state and live sessions, and a line that opens the server.
+      lines: Whether this computer is connected: every connect service here that is
+        on serves a host its server shows online, and there is one. Then each login:
+        its server, its account, its hosts with their state and live sessions, and a
+        line that opens the server.
 
     """
-    if report is None:
-        return False, [Line(title="knowop: not logged in; run knowop connect")]
+    if isinstance(report, str):
+        return [Line(title="KnowOp: Not Connected"), Line(title=report)]
     online = {
         (login["server"], host["name"])
         for login in report["logins"]
@@ -133,20 +139,17 @@ def view(report: Report | None) -> tuple[bool, list[Line]]:
     }
     connected = bool(served) and served <= online
     lines: list[Line] = [
-        Line(title=f"knowop: {'connected' if connected else 'not connected'}"),
+        Line(title=f"KnowOp: {'Connected' if connected else 'Not Connected'}"),
     ]
     for login in report["logins"]:
-        who = login["account"] or "it refused this login; run knowop login"
-        lines += [Line(title=""), Line(title=f"{login['server']}: {who}")]
-        for host in login["hosts"] or []:
-            count = len(host["runs"])
-            runs = f", {count} run{'' if count == 1 else 's'} live" if count else ""
-            here = (
-                " (this computer)" if (login["server"], host["name"]) in served else ""
-            )
-            lines.append(Line(title=f"{host['name']}: {host['status']}{runs}{here}"))
-        lines.append(Line(title=f"Open {login['server']}", url=login["server"]))
-    return connected, lines
+        server = parse.urlsplit(login["server"]).netloc
+        lines += [
+            Line(title=""),
+            Line(title=server),
+            *_login_lines(login, served=served),
+            Line(title=f"Open {server}", url=login["server"]),
+        ]
+    return lines
 
 
 # Kept in the file's extended attributes, as Finder keeps a custom icon.
@@ -154,7 +157,7 @@ def set_icon(path: Path) -> None:
     """Give the file ``path`` the knowop icon, which Finder and Login Items show."""
     kit = cast("_AppKit", _appkit)
     icon = kit.NSImage.alloc().initWithData_(
-        kit.NSData.dataWithBytes_length_(_ICON, len(_ICON)),
+        kit.NSData.dataWithBytes_length_(ICON, len(ICON)),
     )
     kit.NSWorkspace.sharedWorkspace().setIcon_forFile_options_(icon, str(path), 0)
 
@@ -175,27 +178,47 @@ def problem() -> str | None:
     return None
 
 
-def status() -> Report | None:
+# Never raises: a refresh that raised would schedule none after it, and the menu would
+# go on showing its last answer.
+def status() -> Report | str:
     """Return what ``knowop status --json`` prints, from this knowop.
 
     Returns:
-      report: The report; ``None`` when it printed none, as before a login.
+      report: The report; else why it printed none, as before a login, or why it
+        did not finish.
 
     """
-    done = subprocess.run(  # noqa: S603 -- this interpreter running this package, fixed words.
-        # ``knowop`` once exported; the package that holds this module, in any form.
-        # ``-P``: a launcher starts this at home, which ``-m`` would put on the path.
-        [sys.executable, "-P", "-m", __name__.rpartition(".")[0], "status", "--json"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        done = subprocess.run(  # noqa: S603 -- this interpreter running this package, fixed words.
+            # ``knowop`` once exported; the package that holds this module, in any form.
+            # ``-P``: a launcher starts this at home, which ``-m`` would put on the path.
+            [
+                sys.executable,
+                "-P",
+                "-m",
+                __name__.rpartition(".")[0],
+                "status",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        return f"knowop status took over {error.timeout:g} s"
+    except OSError as error:
+        return str(error)
     # A login the server refused exits 1 after the report, which still says so.
     try:
         return json_loads(done.stdout, Report)
     except ValueError:
-        return None
+        said = done.stderr.strip().splitlines()
+        return (
+            said[-1].removeprefix("knowop: ")
+            if said
+            else "knowop status printed no report"
+        )
 
 
 # Each refresh asks in a thread of its own and shows its answer on the main thread,
@@ -203,7 +226,7 @@ def status() -> Report | None:
 def run(
     *,
     stop: Callable[[], None],
-    report: Callable[[], Report | None] = status,
+    report: Callable[[], Report | str] = status,
     every: float = 10.0,
     spawn: Callable[[Callable[[], None]], None] = lambda work: threading.Thread(
         target=work,
@@ -223,47 +246,77 @@ def run(
     helper = cast("_AppHelper", _helper)
     app = kit.NSApplication.sharedApplication()
     app.setActivationPolicy_(_ACCESSORY)
-    button = (
-        item := kit.NSStatusBar.systemStatusBar().statusItemWithLength_(
-            _VARIABLE_LENGTH,
-        )
-    ).button()
+    item = kit.NSStatusBar.systemStatusBar().statusItemWithLength_(_VARIABLE_LENGTH)
     mark = kit.NSImage.alloc().initWithData_(
         kit.NSData.dataWithBytes_length_(_MARK, len(_MARK)),
     )
     mark.setSize_((18.0, 18.0))
     mark.setTemplate_(True)
-    button.setImage_(mark)
+    item.button().setImage_(mark)
     menu = kit.NSMenu.alloc().init()
     item.setMenu_(menu)
-    opener = _Opener(kit)
-    quitter = _Quitter(app, stop)
+    bar = _Bar(button=item.button(), menu=menu, target=_target(stop))
 
-    def show(answer: Report | None) -> None:
-        connected, lines = view(answer)
-        button.setAppearsDisabled_(not connected)
-        button.setToolTip_(lines[0].title)
-        menu.removeAllItems()
-        for line in [*lines, Line(title="")]:
-            menu.addItem_(_menu_item(kit, line, opener))
-        leave = kit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-            "Quit",
-            "quit:",
-            "q",
-        )
-        leave.setTarget_(quitter)
-        menu.addItem_(leave)
+    def answer(said: Report | str) -> None:
+        bar.show(view(said))
         helper.callLater(every, refresh)
 
     def refresh() -> None:
-        spawn(lambda: helper.callAfter(show, report()))
+        spawn(lambda: helper.callAfter(answer, report()))
 
+    bar.show([Line(title="KnowOp: Checking…")])
     refresh()
     helper.runEventLoop()
 
 
-def _menu_item(kit: _AppKit, line: Line, opener: _Opener) -> _MenuItem:
+def _login_lines(login: _Login, *, served: set[tuple[str, str]]) -> list[Line]:
+    """Return what the menu says of ``login`` between its server and its Open line."""
+    if "problem" in login:
+        return [Line(title=f"Unavailable: {login['problem']}")]
+    if login["account"] is None:
+        return [Line(title="Signed out: run knowop login")]
+    lines = [Line(title=login["account"])]
+    for host in login["hosts"] or []:
+        count = len(host["runs"])
+        runs = f", {count} run{'' if count == 1 else 's'} live" if count else ""
+        here = " (This Mac)" if (login["server"], host["name"]) in served else ""
+        lines.append(Line(title=f"{host['name']}{here}: {host['status']}{runs}"))
+    return lines
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Bar:
+    """The status item's button and menu, and the one target of the menu's lines."""
+
+    button: _Button
+    menu: _Menu
+    target: _Target
+
+    def show(self, lines: list[Line]) -> None:
+        """Make the menu ``lines``, then Quit KnowOp; the first line is the tooltip.
+
+        Args:
+          lines: What the menu says above Quit, its heading first.
+
+        """
+        kit = cast("_AppKit", _appkit)
+        self.button.setToolTip_(lines[0].title)
+        self.menu.removeAllItems()
+        for line in lines:
+            self.menu.addItem_(_menu_item(line, self.target))
+        self.menu.addItem_(kit.NSMenuItem.separatorItem())
+        leave = kit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            "Quit KnowOp",
+            "quit:",
+            "q",
+        )
+        leave.setTarget_(self.target)
+        self.menu.addItem_(leave)
+
+
+def _menu_item(line: Line, target: _Target) -> _MenuItem:
     """Return ``line`` as a menu item: a separator, a page it opens, or text alone."""
+    kit = cast("_AppKit", _appkit)
     if not line.title:
         return kit.NSMenuItem.separatorItem()
     item = kit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
@@ -272,40 +325,51 @@ def _menu_item(kit: _AppKit, line: Line, opener: _Opener) -> _MenuItem:
         "",
     )
     if line.url:
-        item.setTarget_(opener)
+        item.setTarget_(target)
         item.setRepresentedObject_(line.url)
     else:
         item.setEnabled_(False)
     return item
 
 
-# PyObjC hands AppKit's ``open:`` to the Python method ``open_``, for as long as the
-# object lives; a menu item holds its target weakly, so ``run`` holds this one.
-class _Opener:
-    """The target of the menu's ``open:`` lines: it opens each one's page."""
-
-    def __init__(self, kit: _AppKit) -> None:
-        self.kit = kit
-
-    def open_(self, sender: _MenuItem) -> None:
-        """Open the page ``sender`` names."""
-        url = self.kit.NSURL.URLWithString_(sender.representedObject())
-        self.kit.NSWorkspace.sharedWorkspace().openURL_(url)
+# A menu item holds its target weakly. A plain Python object reaches AppKit through a
+# proxy that the run loop's autorelease pool releases, and AppKit then disabled each
+# line aimed at it, Quit included. An NSObject subclass is itself the Objective-C object,
+# alive while Python holds it.
+def _target(stop: Callable[[], None]) -> _Target:
+    """Return the target of the menu's ``open:`` and ``quit:`` lines; Quit runs ``stop``."""
+    target = _target_class(cast("_AppKit", _appkit).NSObject).alloc().init()
+    target.stop = stop
+    return target
 
 
-# Held by ``run``, as ``_Opener`` is. The services stop first: should that fail, the
-# menu bar stays, with the error in its log, rather than hide hosts left running.
-class _Quitter:
-    """The target of the menu's ``quit:`` line: it stops the services, then the app."""
+# Made once: Objective-C allows one class of a name in a process.
+@functools.cache
+def _target_class(base: type) -> _Targets:
+    """Return the class of the menu's target, an NSObject subclass made at first use."""
+    # PyObjC hands AppKit's ``open:`` and ``quit:`` to the methods ``open_``, ``quit_``.
+    methods = {"open_": _open, "quit_": _quit}
+    # By the base's metaclass, PyObjC's, as a class statement would make it.
+    return cast("_Targets", type(base)("KnowOpMenuTarget", (base,), methods))
 
-    def __init__(self, app: _Application, stop: Callable[[], None]) -> None:
-        self.app = app
-        self.stop = stop
 
-    def quit_(self, sender: _MenuItem) -> None:
-        """Stop this computer's connect services, then end the menu bar."""
-        self.stop()
-        self.app.terminate_(sender)
+def _open(target: _Target, sender: _MenuItem) -> None:
+    """Open the page ``sender`` names."""
+    del target
+    kit = cast("_AppKit", _appkit)
+    url = kit.NSURL.URLWithString_(sender.representedObject())
+    kit.NSWorkspace.sharedWorkspace().openURL_(url)
+
+
+# Quit always ends the menu bar, whose mark says it runs; a service it could not stop
+# goes on in ``knowop status``, and its reason in this agent's log.
+def _quit(target: _Target, sender: _MenuItem) -> None:
+    """Stop this computer's connect services, then end the menu bar."""
+    try:
+        target.stop()
+    except ClientError as error:
+        sys.stderr.write(f"knowop menubar: {error}\n")
+    cast("_AppKit", _appkit).NSApplication.sharedApplication().terminate_(sender)
 
 
 class _Image(Protocol):
@@ -316,7 +380,6 @@ class _Image(Protocol):
 class _Button(Protocol):
     def setImage_(self, image: _Image) -> None: ...
     def setToolTip_(self, tip: str) -> None: ...
-    def setAppearsDisabled_(self, disabled: bool) -> None: ...
 
 
 class _MenuItem(Protocol):
@@ -351,6 +414,20 @@ class _Application(Protocol):
 
 class _Applications(Protocol):
     def sharedApplication(self) -> _Application: ...
+
+
+class _Target(Protocol):
+    """The menu's target: its ``quit:`` runs ``stop``."""
+
+    stop: Callable[[], None]
+
+
+class _NewTarget(Protocol):
+    def init(self) -> _Target: ...
+
+
+class _Targets(Protocol):
+    def alloc(self) -> _NewTarget: ...
 
 
 class _NewImage(Protocol):
@@ -413,6 +490,7 @@ class _AppKit(Protocol):
     NSImage: _Images
     NSMenu: _Menus
     NSMenuItem: _MenuItems
+    NSObject: type
     NSStatusBar: _StatusBars
     NSURL: _URLs
     NSWorkspace: _Workspaces
@@ -423,8 +501,8 @@ class _AppHelper(Protocol):
 
     def callAfter(
         self,
-        call: Callable[[Report | None], None],
-        answer: Report | None,
+        call: Callable[[Report | str], None],
+        answer: Report | str,
         /,
     ) -> None: ...
     def callLater(self, delay: float, call: Callable[[], None], /) -> None: ...
