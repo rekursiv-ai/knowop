@@ -69,6 +69,9 @@ _PROCESS_ALLOWED: Final = ("sagent",)
 # session types as sagent's own: the wire refuses trackinizer's copy of a record.
 _TOOL_SERVING_ALLOWED: Final = ("sagent.journal.types",)
 _MEDIA_WORKER_ALLOWED: Final = (
+    # The export names every sagent module here as sagent's own, these records too,
+    # which the general journal entry above names as trackinizer's copy there.
+    "sagent.journal.types",
     "sagent.agent",
     "sagent.providers",
     "sagent.tools",
