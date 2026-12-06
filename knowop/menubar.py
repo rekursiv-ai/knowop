@@ -69,6 +69,12 @@ _ACCESSORY: Final = 1
 _VARIABLE_LENGTH: Final = -1.0
 """``NSVariableStatusItemLength``: as wide as the mark."""
 
+_INSET: Final = 14.0
+"""Points from a menu's edge to its items' text: a label view's text starts there too."""
+
+_PAD: Final = 3.0
+"""Points above and below a label view's text, as an item's own row has."""
+
 
 class _Host(TypedDict):
     name: str
@@ -336,19 +342,26 @@ def _menu_item(line: Line, target: _Target) -> _MenuItem:
     kit = cast("_AppKit", _appkit)
     if not line.title:
         return kit.NSMenuItem.separatorItem()
-    item = kit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-        line.title,
-        "open:" if line.url else None,
-        "",
-    )
     if line.url:
+        item = kit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            line.title,
+            "open:",
+            "",
+        )
         item.setTarget_(target)
         item.setRepresentedObject_(line.url)
-    else:
-        # Not clickable, yet read as plainly as one: AppKit dims a disabled item's
-        # title, but not one it is given styled.
-        item.setEnabled_(False)
-        item.setAttributedTitle_(_styled(line))
+        return item
+    # Not clickable, yet read as plainly as one: AppKit dims a disabled item's title,
+    # even a styled one (measured on macOS 27), but not a view an item holds.
+    label = kit.NSTextField.labelWithAttributedString_(_styled(line))
+    width, height = label.fittingSize()
+    holder = kit.NSView.alloc().initWithFrame_(
+        ((0.0, 0.0), (width + 2 * _INSET, height + 2 * _PAD)),
+    )
+    label.setFrameOrigin_((_INSET, _PAD))
+    holder.addSubview_(label)
+    item = kit.NSMenuItem.alloc().init()
+    item.setView_(holder)
     return item
 
 
@@ -430,8 +443,31 @@ class _MenuItem(Protocol):
     def setTarget_(self, target: object) -> None: ...
     def setRepresentedObject_(self, value: str) -> None: ...
     def representedObject(self) -> str: ...
-    def setEnabled_(self, enabled: bool) -> None: ...
-    def setAttributedTitle_(self, text: _Text) -> None: ...
+    def setView_(self, view: _View) -> None: ...
+
+
+class _View(Protocol):
+    def addSubview_(self, view: _Label) -> None: ...
+
+
+class _Views(Protocol):
+    def alloc(self) -> _NewView: ...
+
+
+class _NewView(Protocol):
+    def initWithFrame_(
+        self,
+        frame: tuple[tuple[float, float], tuple[float, float]],
+    ) -> _View: ...
+
+
+class _Label(Protocol):
+    def fittingSize(self) -> tuple[float, float]: ...
+    def setFrameOrigin_(self, origin: tuple[float, float]) -> None: ...
+
+
+class _Labels(Protocol):
+    def labelWithAttributedString_(self, text: _Text) -> _Label: ...
 
 
 class _Font(Protocol):
@@ -535,6 +571,7 @@ class _Menus(Protocol):
 
 
 class _NewMenuItem(Protocol):
+    def init(self) -> _MenuItem: ...
     def initWithTitle_action_keyEquivalent_(
         self,
         title: str,
@@ -580,7 +617,9 @@ class _AppKit(Protocol):
     NSMutableAttributedString: _Texts
     NSObject: type
     NSStatusBar: _StatusBars
+    NSTextField: _Labels
     NSURL: _URLs
+    NSView: _Views
     NSWorkspace: _Workspaces
 
 

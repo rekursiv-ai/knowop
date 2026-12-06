@@ -261,8 +261,7 @@ class _Item:
         self.title, self.action, self.key = title, action, key
         self.target: object = None
         self.url = ""
-        self.enabled = True
-        self.styled: _Text | None = None
+        self.view: _View | None = None
 
     def setTarget_(self, target: object) -> None:  # noqa: N802 -- Mirrors AppKit.
         self.target = target
@@ -273,11 +272,58 @@ class _Item:
     def representedObject(self) -> str:  # noqa: N802 -- Mirrors AppKit.
         return self.url
 
-    def setEnabled_(self, enabled: bool) -> None:  # noqa: N802 -- Mirrors AppKit.
-        self.enabled = enabled
+    def setView_(self, view: _View) -> None:  # noqa: N802 -- Mirrors AppKit.
+        self.view = view
 
-    def setAttributedTitle_(self, text: _Text) -> None:  # noqa: N802 -- Mirrors AppKit.
-        self.styled = text
+    def runs(self) -> list[tuple[str, object, object]]:
+        """Return what this item's view says, run by run; none without one."""
+        return [] if self.view is None else self.view.label.text.runs
+
+
+def _said(item: _Item) -> str:
+    """Return what ``item`` reads: its title, else its view's words."""
+    return item.title or "".join(words for words, _, _ in item.runs())
+
+
+def _bare_item() -> _Item:
+    """Stand in for ``NSMenuItem.alloc().init()``: an item with no title."""
+    return _Item("", None, "")
+
+
+class _Label:
+    """Stands in for ``NSTextField.labelWithAttributedString_``: its text, and where."""
+
+    def __init__(self, text: _Text) -> None:
+        self.text = text
+        self.origin = (0.0, 0.0)
+
+    def fittingSize(self) -> tuple[float, float]:  # noqa: N802 -- Mirrors AppKit.
+        return (100.0, 17.0)
+
+    def setFrameOrigin_(self, origin: tuple[float, float]) -> None:  # noqa: N802 -- Mirrors AppKit.
+        self.origin = origin
+
+
+class _View:
+    """Stands in for ``NSView``: its frame, and the label it holds."""
+
+    def __init__(self) -> None:
+        self.frame = ((0.0, 0.0), (0.0, 0.0))
+        self.label = _Label(_Text())
+
+    @classmethod
+    def alloc(cls) -> Self:
+        return cls()
+
+    def initWithFrame_(  # noqa: N802 -- Mirrors AppKit.
+        self,
+        frame: tuple[tuple[float, float], tuple[float, float]],
+    ) -> Self:
+        self.frame = frame
+        return self
+
+    def addSubview_(self, label: _Label) -> None:  # noqa: N802 -- Mirrors AppKit.
+        self.label = label
 
 
 class _Text:
@@ -322,7 +368,8 @@ def _attributed(
 
 def _menu_font(size: float) -> _Font:
     """Stand in for ``NSFont.menuFontOfSize_``: 0 is the menu's own size."""
-    return _Font(face="menu", size=size or 13.0)
+    assert size == 0, size
+    return _Font(face="menu", size=13.0)
 
 
 def _bold_font(size: float) -> _Font:
@@ -394,6 +441,7 @@ class _Kit:
             NSMenu=SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: kit)),
             NSMenuItem=SimpleNamespace(
                 alloc=lambda: SimpleNamespace(
+                    init=_bare_item,
                     initWithTitle_action_keyEquivalent_=_Item,
                 ),
                 separatorItem=lambda: _Item("-", None, ""),
@@ -401,7 +449,9 @@ class _Kit:
             NSMutableAttributedString=_Text,
             NSObject=_Object,
             NSStatusBar=SimpleNamespace(systemStatusBar=lambda: kit),
+            NSTextField=SimpleNamespace(labelWithAttributedString_=_Label),
             NSURL=SimpleNamespace(URLWithString_=_url),
+            NSView=_View,
             NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: kit),
         )
 
@@ -507,10 +557,10 @@ def test_the_menu_offers_quit_before_the_first_status_answers(
 ) -> None:
     kit, helper, pending = _run(monkeypatch)
 
-    assert [item.title for item in kit.menu] == ["Checking…", "-", "Quit KnowOp"]
+    assert [_said(item) for item in kit.menu] == ["Checking…", "-", "Quit KnowOp"]
     assert (kit.tip, helper.loops, len(pending)) == ("KnowOp: Checking…", 1, 1)
     leave = kit.menu[-1]
-    assert (leave.action, leave.key, leave.enabled) == ("quit:", "q", True)
+    assert (leave.action, leave.key, leave.view) == ("quit:", "q", None)
     assert isinstance(leave.target, _Object)
 
 
@@ -531,24 +581,28 @@ def test_the_status_item_shows_the_mark_the_menu_and_refreshes_it(
     assert kit.data.startswith(b"<svg")
     assert kit.image is kit
     assert kit.tip == "KnowOp: Connected"
-    titles = [item.title for item in kit.menu]
-    assert titles[:3] == ["Connected", "-", "alpha.knowop.ai"]
-    assert titles[-2:] == ["-", "Quit KnowOp"]
+    said = [_said(item) for item in kit.menu]
+    assert said[:3] == ["● Connected", "-", "alpha.knowop.ai"]
+    assert said[-2:] == ["-", "Quit KnowOp"]
     heading, _, server, account = kit.menu[:4]
-    assert (heading.action, heading.key, heading.enabled) == (None, "", False)
-    assert [
-        (item.styled.runs if item.styled else None)
-        for item in (heading, server, account)
-    ] == [
+    assert [item.runs() for item in (heading, server, account)] == [
         [("● ", "green", _MENU_FONT), ("Connected", "label", _MENU_FONT)],
         [("alpha.knowop.ai", "label", _Font(face="bold", size=13.0))],
         [("ada@example.com", "label", _MENU_FONT)],
     ]
-    # Read, not dimmed: a line that opens nothing still has its own style.
-    assert all(item.styled for item in kit.menu if not item.enabled)
+    assert heading.view is not None
+    assert heading.view.frame == ((0.0, 0.0), (100.0 + 2 * 14.0, 17.0 + 2 * 3.0))
+    assert heading.view.label.origin == (14.0, 3.0)
+    # Read, not dimmed: a line that opens nothing is a view, which AppKit never dims;
+    # every other line is clickable.
+    assert all(item.view or item.action or item.title == "-" for item in kit.menu), said
     (opens,) = [item for item in kit.menu if item.url == _LAB]
-    assert opens.styled is None
-    assert (opens.action, opens.key, opens.enabled) == ("open:", "", True)
+    assert (opens.title, opens.action, opens.key, opens.view) == (
+        "Open 127.0.0.1:8802",
+        "open:",
+        "",
+        None,
+    )
     assert opens.target is kit.menu[-1].target
     assert isinstance(opens.target, _Object)
     cast("_Target", opens.target).open_(opens)
@@ -560,8 +614,7 @@ def test_the_status_item_shows_the_mark_the_menu_and_refreshes_it(
 
     assert delay == 10.0
     assert kit.tip == "KnowOp: Not Connected"
-    assert kit.menu[0].styled is not None
-    assert kit.menu[0].styled.runs[0] == ("● ", "red", _MENU_FONT)
+    assert kit.menu[0].runs()[0] == ("● ", "red", _MENU_FONT)
     assert [item.title for item in kit.menu].count("Quit KnowOp") == 1
     assert kit.done == []
 
