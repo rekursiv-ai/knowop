@@ -707,6 +707,34 @@ def test_showing_the_menu_bar_installs_its_agent_and_starts_it_only_once_ended(
     assert _launcher_program(launcher) == [sys.executable, "-P", "-m", package]
 
 
+def test_a_menu_bar_an_older_knowop_started_starts_again_on_the_new_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pull or an upgrade rewrites no definition, yet the menu bar must take it."""
+    monkeypatch.setattr(service, "knowop_version", lambda: "1111111")
+    _menu_bar(tmp_path, _Manager()).show_menu_bar()
+    same, newer = _Manager(), _Manager()
+
+    _menu_bar(tmp_path, same).show_menu_bar()
+    monkeypatch.setattr(service, "knowop_version", lambda: "2222222")
+    _menu_bar(tmp_path, newer).show_menu_bar()
+
+    target = f"gui/{os.getuid()}/{_MENUBAR}"
+    path = tmp_path / "agents" / f"{_MENUBAR}.plist"
+    launcher = data_dir() / "rekursiv-ai" / "knowop" / "launchers" / "knowop menu bar"
+    assert launcher.read_text().splitlines()[:3] == [
+        "#!/bin/sh",
+        "# knowop connect writes it: launchd runs knowop through it, under its name.",
+        "# knowop 2222222",
+    ]
+    assert same.menubar[-1] == ["launchctl", "kickstart", target]
+    assert newer.menubar[-2:] == [
+        ["launchctl", "bootout", target],
+        ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)],
+    ]
+
+
 def test_a_menu_bar_this_python_cannot_start_is_said_and_not_left_installed(
     tmp_path: Path,
 ) -> None:

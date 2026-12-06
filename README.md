@@ -96,7 +96,8 @@ Anywhere else, such as a pipe, a box or a service of your own, and with
 On macOS, `knowop connect` also shows the knowop mark in the menu bar, with a menu
 saying whether this computer is connected, then each server a connect service here
 serves, your hosts and their runs. A server you are only logged in to is not listed. It runs as one more launchd agent,
-`ai.rekursiv.knowop.menubar`, and goes with the last connect service. Quit KnowOp
+`ai.rekursiv.knowop.menubar`, and goes with the last connect service; `knowop connect`
+starts it again when its knowop changed, as it does a connect service. Quit KnowOp
 stops every connect service here, then the menu bar, until the next login or `knowop
 connect`; their hosts read offline meanwhile. It needs PyObjC, which installs with
 knowop on macOS; where this knowop's Python cannot import it (a checkout not synced

@@ -605,7 +605,9 @@ def _environment() -> dict[str, str]:
 # ``exec`` keeps the process launchd started, so the app is what macOS holds responsible
 # (:mod:`macos_app`). An app that won't start, its Python gone, costs only that name.
 # Launchd starts it at ``/``; a tool's relative paths land where this leaves it, at home,
-# where a ``systemd --user`` unit starts anyway.
+# where a ``systemd --user`` unit starts anyway. It names the knowop it runs: a pull or
+# an upgrade rewrites no other file, and a launcher rewritten restarts its agent, so the
+# menu bar, which no server reports on, takes the new knowop too.
 def _script(program: list[str]) -> str:
     """Return a launcher: it runs ``program`` with the arguments it is given."""
     app = data_dir() / "rekursiv-ai" / "knowop" / "KnowOp.app"
@@ -613,6 +615,7 @@ def _script(program: list[str]) -> str:
     return (
         "#!/bin/sh\n"
         "# knowop connect writes it: launchd runs knowop through it, under its name.\n"
+        f"# knowop {knowop_version()}\n"
         'cd "$HOME" 2>/dev/null\n'
         f"if {shlex.join(macos_app.probe(app))} >/dev/null 2>&1; then\n"
         f'  exec {shlex.join(macos_app.command(app))} {plain} "$@"\n'
