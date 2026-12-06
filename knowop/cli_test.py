@@ -3481,6 +3481,34 @@ def test_status_shows_every_login_and_names_the_one_whose_key_was_refused(
     )
 
 
+def test_status_here_reads_only_the_logins_a_service_here_serves(
+    server: _Server,
+    launchd: _Launchd,
+    agents: Services,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The menu bar's view: a wedged server of a login alone must not hold it."""
+    agents.start(Connect(name="ada-mac", server=_ACME))
+    turned_off = "http://127.0.0.2:8790"
+    agents.start(Connect(name="ada-mac", server=turned_off))
+    label = f"ai.rekursiv.knowop.connect.ada-mac.{service.server_tag(turned_off)}"
+    launchd.answers["print_disabled"] = (0, f'\t"{label}" => disabled\n')
+    assert _knowop("login", "http://127.0.0.1:8790") == 0
+    assert _knowop("login", "http://127.0.0.2:8790") == 0
+    assert _knowop("login", "acme") == 0
+    server.unreachable = {"127.0.0.1", "127.0.0.2"}
+    server.requests.clear()
+    capsys.readouterr()
+
+    assert _knowop("status", "--json", "--here") == 0
+
+    report = json_loads(capsys.readouterr().out, dict[str, object])
+    logins = from_plain(report["logins"], list[dict[str, object]])
+    assert [each["server"] for each in logins] == [_ACME]
+    assert server.netlocs() == {"acme.knowop.ai"}
+    assert _knowop("status", "--json") == 1
+
+
 def test_status_shows_every_login_when_one_server_does_not_answer(
     server: _Server,
     host: _Host,
