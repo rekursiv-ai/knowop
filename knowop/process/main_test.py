@@ -1116,12 +1116,17 @@ def _ended(records: Iterable[SessionRecord]) -> list[tuple[PlainTree, PlainTree]
 
 def _stored_ended(server: _Server) -> list[object]:
     """Return the payload of each input's ending the server stored, in order."""
+    return _stored_kind(server, "message_ended")
+
+
+def _stored_kind(server: _Server, kind: str) -> list[object]:
+    """Return the payload of each record of ``kind`` the server stored, in order."""
     return [
         each.payload["payload"]
         for each in server.stored
         if isinstance(each.payload, dict)
         and each.payload.get("py/object") == "UncategorizedRecord"
-        and each.payload.get("kind") == "message_ended"
+        and each.payload.get("kind") == kind
     ]
 
 
@@ -1665,6 +1670,41 @@ async def test_a_stop_stores_stopped_for_a_line_a_child_still_works_on(
 
     assert _stored_ended(server) == [{"input": str(sent), "outcome": "stopped"}]
     assert said == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_whose_last_upload_is_refused_says_so(
+    opened: _Opened,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stop decided the exit, so the refusal that lost the root's records says so."""
+    provider = ScriptedProvider(replies=[reply("too late")], stream_calls=True)
+    provider.hold = asyncio.Event()
+    caplog.set_level(logging.WARNING, logger=main_module.__name__)
+    refused = ClientError("POST records -> 401: invalid bearer token", status_code=401)
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        _ = await relay.seen(_is("settings"))
+        assert opened.team is not None
+        helper = Agent(
+            model=provider["scripted"],
+            tool_context=ToolContext(cwd=opened.folder),
+        )
+        async with helper:
+            _ = opened.team.join(helper, label="helper", parent="Agent")
+            _ = await relay.send("UserMessage", _line("status?"), recipient="helper")
+            _ = await _eventually(helper, lambda: helper.runtime.model_call is not None)
+            while not _stored_kind(server, "message_received"):
+                assert await asyncio.to_thread(server.appended.wait, 5)
+                server.appended.clear()
+            server.failing = [refused]
+            await relay.close(CLOSE_ENDED)
+            code = await _exited(task)
+
+    assert code == 0
+    assert _stored_ended(server) == []
+    assert [
+        r.getMessage() for r in caplog.records if r.name == main_module.__name__
+    ] == [f"did not store the last records: the server refused the upload: {refused}"]
 
 
 @pytest.mark.asyncio
