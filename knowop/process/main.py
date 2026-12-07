@@ -1374,6 +1374,12 @@ async def _live(
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout_at(stop_by):
                         await publisher.caught_up()
+                # The stop decided the exit, which says nothing of a refused upload.
+                if publisher.ended.done():
+                    logger.warning(
+                        "did not store the last records: %s",
+                        publisher.reason,
+                    )
             return ended
     finally:
         await publisher.aclose()
@@ -1470,7 +1476,9 @@ async def _timed_out(time_limit: timedelta) -> Ended:
 
 async def _upload_ended(publisher: Publisher) -> Ended:
     """Return why the process ends, once an upload's answer ends it."""
-    code = await publisher.ended
+    # Shielded: another end cancels this wait, which would cancel ``ended`` too, and a
+    # refusal of a stop's last upload could then say nothing.
+    code = await asyncio.shield(publisher.ended)
     return Ended(code=code, reason=publisher.reason)
 
 
