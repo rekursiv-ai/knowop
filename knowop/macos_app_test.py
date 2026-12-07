@@ -1,21 +1,24 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from pathlib import Path
+from typing import TYPE_CHECKING
 
+import hashlib
 import plistlib
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 
 import pytest
 
 from knowop import macos_app
+from knowop.menubar import ICON
 
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
 
 _DARWIN = sys.platform == "darwin"
@@ -48,37 +51,94 @@ def app(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return built
 
 
-def test_the_app_is_known_as_knowop_and_built_for_this_python(app: Path) -> None:
-    info = cast(
-        dict[str, str | bool],
-        plistlib.loads((app / "Contents" / "Info.plist").read_bytes()),
-    )
+@pytest.fixture
+def stub_python(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Make this Python a shell stub that starts as the real one does.
 
-    assert (info["CFBundleName"], info["CFBundleIdentifier"]) == (
-        "KnowOp",
-        "ai.rekursiv.knowop",
+    The real executable is 32 MB, which each install hashes and copies. Traced
+    (``strace -e trace=process,file``), a probe of an app built from it opens
+    ``Contents/pyvenv.cfg`` and stats the library under the ``home`` it names;
+    it exits 1 when either is missing. The stub does the same, in a prefix
+    seeded with only ``lib/pythonX.Y/encodings``.
+
+    Returns:
+      executable: The stub, where install looks for this Python.
+
+    """
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    prefix = tmp_path_factory.mktemp("prefix")
+    (prefix / "lib" / f"python{version}" / "encodings").mkdir(parents=True)
+    executable = prefix / "bin" / f"python{version}"
+    executable.parent.mkdir()
+    executable.write_text(
+        "#!/bin/sh\n"
+        "while IFS= read -r line; do\n"
+        '    case $line in "home = "*) home=${line#home = } ;; esac\n'
+        'done < "${0%/*}/../pyvenv.cfg" || exit 1\n'
+        f'[ -d "$home/../lib/python{version}/encodings" ]\n',
     )
-    assert info["CFBundleShortVersionString"] == (
-        f"{sys.version_info.major}.{sys.version_info.minor}"
-    )
-    assert info["LSUIElement"] is True
+    executable.chmod(0o755)
+    monkeypatch.setattr(sys, "base_prefix", str(prefix))
+    return executable
 
 
+def test_the_app_is_known_as_knowop_and_built_for_this_python(
+    tmp_path: Path,
+    stub_python: Path,
+) -> None:
+    """Settings lists the app by name and icon; a new Python is a new build."""
+    macos_app.install(tmp_path / "KnowOp.app", _sign)
+
+    build = stub_python.read_bytes() + macos_app._KEEP.encode() + ICON
+    assert plistlib.loads(
+        (tmp_path / "KnowOp.app" / "Contents" / "Info.plist").read_bytes(),
+    ) == {
+        "CFBundleDisplayName": "KnowOp",
+        "CFBundleExecutable": "KnowOp",
+        "CFBundleIconFile": "AppIcon",
+        "CFBundleIdentifier": "ai.rekursiv.knowop",
+        "CFBundleName": "KnowOp",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": (
+            f"{sys.version_info.major}.{sys.version_info.minor}"
+        ),
+        "KnowOpBuild": hashlib.sha256(build).hexdigest(),
+        "LSUIElement": True,
+    }
+
+
+def test_the_app_holds_a_copy_of_this_python_its_runner_and_their_config(
+    tmp_path: Path,
+    stub_python: Path,
+) -> None:
+    macos_app.install(tmp_path / "KnowOp.app", _sign)
+
+    contents = tmp_path / "KnowOp.app" / "Contents"
+    executable = contents / "MacOS" / "KnowOp"
+    assert executable.read_bytes() == stub_python.read_bytes()
+    assert stat.S_IMODE(executable.stat().st_mode) == 0o755
+    resources = contents / "Resources"
+    # The icon is drawn by sips, which only macOS has.
+    assert {p.name for p in resources.iterdir()} - {"AppIcon.icns"} == {
+        "keep.py",
+        "pyvenv.cfg",
+    }
+    assert (resources / "keep.py").read_text() == macos_app._KEEP
+    assert (resources / "pyvenv.cfg").read_text() == f"home = {stub_python.parent}\n"
+    assert (contents / "pyvenv.cfg").readlink() == Path("Resources/pyvenv.cfg")
+
+
+@pytest.mark.skipif(not _DARWIN, reason="macOS's sips")
 def test_the_app_shows_the_knowop_icon(app: Path) -> None:
     """Settings lists the app by name and icon, as in Screen Recording."""
-    info = cast(
-        dict[str, str | bool],
-        plistlib.loads((app / "Contents" / "Info.plist").read_bytes()),
-    )
-
-    assert info["CFBundleIconFile"] == "AppIcon"
-    resources = sorted(p.name for p in (app / "Contents" / "Resources").iterdir())
-    assert "AppIcon.svg" not in resources
-    if _DARWIN:
-        icon = app / "Contents" / "Resources" / "AppIcon.icns"
-        assert icon.read_bytes()[:4] == b"icns"
+    icon = app / "Contents" / "Resources" / "AppIcon.icns"
+    assert icon.read_bytes()[:4] == b"icns"
 
 
+@pytest.mark.usefixtures("stub_python")
 def test_an_app_sips_cannot_draw_an_icon_for_is_built_without_one(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -97,6 +157,7 @@ def test_macos_verifies_the_app(app: Path) -> None:
     assert _codesign(["codesign", "--verify", "--strict", str(app)]) == (0, "")
 
 
+@pytest.mark.usefixtures("stub_python")
 def test_codesign_signs_the_staged_app_as_knowop(tmp_path: Path) -> None:
     signed: list[list[str]] = []
 
@@ -131,12 +192,6 @@ def test_codesign_signs_the_staged_app_as_knowop(tmp_path: Path) -> None:
         ],
     ]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["KnowOp.app"]
-    info = cast(
-        dict[str, object],
-        plistlib.loads((tmp_path / "KnowOp.app/Contents/Info.plist").read_bytes()),
-    )
-    assert info["CFBundleIconFile"] == "AppIcon"
-    assert not (tmp_path / "KnowOp.app/Contents/Resources/AppIcon.svg").exists()
 
 
 def test_no_app_is_built_without_this_pythons_executable(
@@ -150,7 +205,9 @@ def test_no_app_is_built_without_this_pythons_executable(
     macos_app.install(tmp_path / "KnowOp.app", _sign)
 
     assert not (tmp_path / "KnowOp.app").exists()
-    assert "is not a file" in caplog.text
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    python = tmp_path / "gone" / "bin" / f"python{version}"
+    assert caplog.messages == [f"no KnowOp.app: {python} is not a file"]
 
 
 def test_a_built_app_starts(app: Path) -> None:
@@ -194,9 +251,10 @@ def test_the_same_python_keeps_the_app_it_built(app: Path) -> None:
     assert executable.stat().st_ino == before
 
 
-def test_a_stale_app_is_replaced_whole(app: Path, tmp_path: Path) -> None:
+@pytest.mark.usefixtures("stub_python")
+def test_a_stale_app_is_replaced_whole(tmp_path: Path) -> None:
     stale = tmp_path / "KnowOp.app"
-    shutil.copytree(app, stale, symlinks=True)
+    macos_app.install(stale, _sign)
     (stale / "Contents" / "Info.plist").write_bytes(b"old")
     (stale / "Contents" / "Resources" / "left-behind").write_text("old")
 
@@ -206,9 +264,30 @@ def test_a_stale_app_is_replaced_whole(app: Path, tmp_path: Path) -> None:
     assert _codesign(macos_app.probe(stale)) == (0, "")
 
 
-def test_an_app_codesign_refused_is_not_installed(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("stub_python")
+def test_an_app_codesign_refused_is_not_installed(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     def refuse(argv: Sequence[str]) -> tuple[int, str]:
-        del argv
+        return (1, "no\n") if argv[0] == "codesign" else _sign(argv)
+
+    macos_app.install(tmp_path / "KnowOp.app", refuse)
+
+    assert list(tmp_path.iterdir()) == []
+    assert caplog.messages == ["no KnowOp.app: codesign said no"]
+
+
+@pytest.mark.usefixtures("stub_python")
+def test_a_refusal_that_took_the_staged_app_with_it_installs_nothing(
+    tmp_path: Path,
+) -> None:
+    """Cleaning up after a refusal never fails the install over what is gone."""
+
+    def refuse(argv: Sequence[str]) -> tuple[int, str]:
+        if argv[0] != "codesign":
+            return _sign(argv)
+        shutil.rmtree(argv[-1])
         return 1, "no"
 
     macos_app.install(tmp_path / "KnowOp.app", refuse)

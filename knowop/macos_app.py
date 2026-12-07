@@ -109,7 +109,12 @@ def install(app: Path, run: systemd.Run) -> None:
     if not python.is_file():
         _logger.warning("no KnowOp.app: %s is not a file", python)
         return
-    build = hashlib.sha256(python.read_bytes() + _KEEP.encode() + ICON).hexdigest()
+    with python.open("rb") as stream:
+        build = hashlib.file_digest(
+            stream,
+            "sha256",  # pragma: no mutate[case-insensitive] -- Hash names ignore case.
+        )
+    build.update(_KEEP.encode() + ICON)
     info = plistlib.dumps(
         {
             "CFBundleDisplayName": "KnowOp",
@@ -119,7 +124,7 @@ def install(app: Path, run: systemd.Run) -> None:
             "CFBundleName": "KnowOp",
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
-            "KnowOpBuild": build,
+            "KnowOpBuild": build.hexdigest(),
             "LSUIElement": True,
         },
     )
