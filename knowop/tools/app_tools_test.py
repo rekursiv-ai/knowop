@@ -290,8 +290,8 @@ async def test_output_that_is_not_utf8_is_read_with_its_bad_bytes_replaced(
         ),
         (
             "#!/bin/sh\nexec sleep 30\n",
-            0.2,
-            "chat-thread did not finish within 0.2 s, so it was stopped.",
+            0.02,
+            "chat-thread did not finish within 0.02 s, so it was stopped.",
         ),
         (
             "#!/no/such/shell\n",
@@ -327,8 +327,8 @@ async def test_a_failure_of_either_tool_is_raised_as_the_calls_error(
         ("exit 1", 10.0, "chat-thread exited 1: refused"),
         (
             "exec sleep 30",
-            0.25,
-            "chat-thread did not finish within 0.25 s, so it was stopped.",
+            0.05,
+            "chat-thread did not finish within 0.05 s, so it was stopped.",
         ),
     ],
     ids=["nonzero exit", "timeout"],
@@ -371,7 +371,7 @@ async def test_a_call_past_its_time_stops_what_chat_thread_started_too(
     )
 
     with pytest.raises(RuntimeError):
-        _ = await AppTools(timeout_sec=0.2).read(thread=_THREAD, context=_Room())
+        _ = await AppTools(timeout_sec=0.05).read(thread=_THREAD, context=_Room())
 
     with pytest.raises(ProcessLookupError):
         os.kill(int(started.read_text()), 0)

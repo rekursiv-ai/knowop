@@ -208,12 +208,19 @@ async def test_one_replys_calls_to_a_thread_run_in_the_order_called(
     second: ToolCall,
     order: list[str],
 ) -> None:
-    """The first is slow: a later call to its thread waits; one to another does not."""
+    """The first waits for another call's line: a later call to its thread waits for
+    it, so the first gives up after 30 ms; one to another thread runs meanwhile, and
+    ends its wait, 5 s at most.
+    """
     done = tmp_path / "done"
+    polls = 500 if second.arguments.get("to") == _OTHER else 3
     _on_path(
         monkeypatch,
         tmp_path,
-        '#!/bin/sh\ncontent="$(cat)"\n[ "$content" = first ] && sleep 0.3\n'
+        '#!/bin/sh\ncontent="$(cat)"\n'
+        'if [ "$content" = first ]; then\n'
+        f"  for _ in $(seq {polls}); do [ -s {done} ] && break; sleep 0.01; done\n"
+        "fi\n"
         f'echo "$1" "$3" $content >> {done}\n',
     )
     model = ScriptedProvider(
