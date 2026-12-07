@@ -38,7 +38,13 @@ from treekle import PlainTree, immutable
 
 import pytest
 
-from knowop.process.codec import CLASSES, event_payload, input_message, told_canvas
+from knowop.process.codec import (
+    CLASSES,
+    event_payload,
+    input_message,
+    told_canvas,
+    told_tokens,
+)
 
 
 if TYPE_CHECKING:
@@ -221,6 +227,42 @@ def test_a_line_of_no_words_that_names_its_canvas_tells_only_the_canvas() -> Non
     assert (message.content or "").startswith(
         f'{CONTEXT_TRAILER}{{"canvas_id": "{canvas}"}}\n',
     )
+
+
+def test_a_lines_action_tokens_reach_the_process_and_never_the_agents_record() -> None:
+    """A gateway hands each thread's token with its line; no record of the line holds it."""
+    tokens = {"slack:C1:1.2": "atok-1", "slack:C2:3.4": "atok-2"}
+    sent = _input(
+        "UserMessage",
+        event_payload(UserMessage(content="hi", extra={"action_tokens": tokens})),
+    )
+
+    message = input_message(sent)
+
+    assert told_tokens(sent) == tokens
+    assert isinstance(message, AgentMessage)
+    assert "atok" not in repr(message)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"action_tokens": "x"}, {"action_tokens": {"slack:C1:1.2": 1}}],
+    ids=["none", "no mapping", "no token text"],
+)
+def test_a_line_that_hands_no_tokens_well_formed_hands_none(
+    extra: dict[str, JSON],
+) -> None:
+    line = _input("UserMessage", event_payload(UserMessage(content="hi", extra=extra)))
+    halt = _input("ModelHalt", event_payload(ModelHalt()))
+    # A line's kind with another record's payload, which ``input_message`` refuses.
+    other = _input(
+        "UserMessage",
+        event_payload(
+            AgentMessage(content="hi", extra={"action_tokens": {"slack:C1:1.2": "a"}}),
+        ),
+    )
+
+    assert (told_tokens(line), told_tokens(halt), told_tokens(other)) == ({}, {}, {})
 
 
 @pytest.mark.parametrize(

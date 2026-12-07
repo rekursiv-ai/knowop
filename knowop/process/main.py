@@ -124,7 +124,7 @@ from knowop.agent.placement import place_run, placement_env
 from knowop.agent.resume import session_journal
 from knowop.hosts import host_name
 from knowop.process.agent_app_tools import AppRead, AppSend
-from knowop.process.codec import input_message, told_canvas
+from knowop.process.codec import input_message, told_canvas, told_tokens
 from knowop.process.command import is_action, parse_run, run_parser, sagent_command
 from knowop.process.host_follower import HostFollower, HostLister
 from knowop.process.publisher import Publisher
@@ -469,6 +469,7 @@ async def delivering(
     commands: Awaitable[Commands],
     publisher: Publisher,
     canvas: CanvasTools,
+    app: AppTools,
     receipts: Receipts,
     allowed: Allowed | None = None,
 ) -> AsyncGenerator[asyncio.Future[Ended]]:
@@ -481,7 +482,8 @@ async def delivering(
     in ``commands``, each in its turn after the slash line before it; a ``/spawn``
     line (:data:`SPAWN`) spawns its agent from the root, with no turn of the root's
     model, while the lines after it run on. A line that names the canvas it was sent
-    from moves the canvas tools to it as it arrives.
+    from moves the canvas tools to it as it arrives, and the action tokens it hands
+    for app threads go to the app tools.
 
     Args:
       inputs: The inputs, as they come down the socket.
@@ -492,6 +494,7 @@ async def delivering(
         it did; awaited at the first slash line.
       publisher: Says what does not read, and sends the settings a slash line changed.
       canvas: The session's canvas tools, which act on the canvas Chat named last.
+      app: The session's app tools, which search with each thread's latest token.
       receipts: Journals each line as received, and how it ends; a line still
         waiting as the block ends stays open there, for its caller to settle.
       allowed: The only slash lines a remote agent runs, ``/spawn`` too; ``None`` on
@@ -514,6 +517,7 @@ async def delivering(
                 publisher=publisher,
                 lines=lines,
                 canvas=canvas,
+                app=app,
                 receipts=receipts,
             ),
         ),
@@ -562,7 +566,13 @@ async def first_done[T](*awaited: Awaitable[T]) -> T:
     return next(task for task in tasks if task in done).result()
 
 
-def agent_tools(canvas: CanvasTools, knowop: KnowOpTools, *, apps: bool) -> list[Tool]:
+def agent_tools(
+    canvas: CanvasTools,
+    knowop: KnowOpTools,
+    *,
+    app: AppTools,
+    apps: bool,
+) -> list[Tool]:
     """Bind the Canvas, KnowOp, AppSend and AppRead tools to this process's session.
 
     Every agent of the process gets Canvas and KnowOp, on a person's host and as a
@@ -578,6 +588,7 @@ def agent_tools(canvas: CanvasTools, knowop: KnowOpTools, *, apps: bool) -> list
     Args:
       canvas: The session's canvas tools.
       knowop: The session's server tools.
+      app: What AppSend and AppRead run on, holding each thread's action token.
       apps: Whether AppSend and AppRead are given too.
 
     Returns:
@@ -591,7 +602,6 @@ def agent_tools(canvas: CanvasTools, knowop: KnowOpTools, *, apps: bool) -> list
         description=CANVAS_DESCRIPTION,
     )
     made.schema = with_settings(made.schema, canvas.settings)
-    app = AppTools()
     return [
         made,
         tool(knowop.act, name=KNOWOP_TOOL, description=KNOWOP_DESCRIPTION),
@@ -1021,6 +1031,7 @@ async def _built(args: Sequence[str], *, client: Client) -> None:
                 session_id=None,
                 records=Records(client.base_url, api_key=client.api_key),
             ),
+            app=AppTools(),
             # Named, so ``--tools`` may name them; no run offers them unasked.
             apps=flags.tools is not None,
         ),
@@ -1119,6 +1130,7 @@ async def _restored_live(
     apps = flags.tools is not None or (
         not tui and bool(bot) and user is not None and user.lower() == bot
     )
+    app = AppTools()
     async with opened(
         flags,
         given=given,
@@ -1132,6 +1144,7 @@ async def _restored_live(
                 session_id=session_id,
                 records=Records(client.base_url, api_key=records_key or client.api_key),
             ),
+            app=app,
             apps=apps,
         ),
     ) as o:
@@ -1150,6 +1163,7 @@ async def _restored_live(
             allowed=REMOTE_AGENT if remote else None,
             remote=remote,
             canvas=canvas,
+            app=app,
         )
 
 
@@ -1224,6 +1238,7 @@ async def _live(
     allowed: Allowed | None,
     remote: bool,
     canvas: CanvasTools,
+    app: AppTools,
 ) -> Ended:
     """Run the open agent live until a stop, its time limit, a quit, or an answer that ends it."""
     publisher = Publisher(
@@ -1325,6 +1340,7 @@ async def _live(
                     commands=commands,
                     publisher=publisher,
                     canvas=canvas,
+                    app=app,
                     receipts=receipts,
                     allowed=allowed,
                 ) as quit_ran:
@@ -1519,6 +1535,7 @@ async def _delivered(
     publisher: Publisher,
     lines: asyncio.Queue[AgentMessage | Command],
     canvas: CanvasTools,
+    app: AppTools,
     receipts: Receipts,
 ) -> None:
     """Halt at each halt and hand each agent's message on as it comes; queue the rest."""
@@ -1530,6 +1547,7 @@ async def _delivered(
             receipts.receive(str(sent.id))
             receipts.end(str(sent.id), "failed")
             continue
+        app.tokens.update(told_tokens(sent))
         # A root's halt leaves its sub-agents' calls running, each on a runtime of
         # its own; one for ``all``, the server's when the owner can no longer pay,
         # halts every agent here.

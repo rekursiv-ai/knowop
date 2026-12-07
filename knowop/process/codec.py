@@ -32,8 +32,12 @@ from sagent.runtime.types import ModelHalt
 from sagent.tui.render import error_text
 from sagent.tui.types import CommandOutput
 from trackinizer.wire.wire_session_relay import Command
-from trackinizer.wire.wire_sessions import CONTEXT_TRAILER, LINE_CANVAS
-from treekle import from_plain
+from trackinizer.wire.wire_sessions import (
+    CONTEXT_TRAILER,
+    LINE_ACTION_TOKENS,
+    LINE_CANVAS,
+)
+from treekle import ReadError, from_plain
 
 
 if TYPE_CHECKING:
@@ -43,7 +47,7 @@ if TYPE_CHECKING:
     from trackinizer.wire.wire_session_relay import Input
 
 
-__all__ = ["CLASSES", "event_payload", "input_message", "told_canvas"]
+__all__ = ["CLASSES", "event_payload", "input_message", "told_canvas", "told_tokens"]
 
 
 CLASSES: Final[Mapping[str, type]] = MappingProxyType(
@@ -119,6 +123,28 @@ def input_message(sent: Input) -> AgentMessage | ModelHalt | Command:
             )
         case "Command":
             return Command.model_validate(sent.payload)
+
+
+# Read off the input, never the message: ``input_message`` keeps no token, so none is
+# journaled, uploaded as a record, or shown to the model.
+def told_tokens(sent: Input) -> dict[str, str]:
+    """Return the action token a line hands for each app thread, by thread id.
+
+    Args:
+      sent: An input, as the server handed it down: only the session's own account's
+        line keeps its tokens (``handed_input``).
+
+    Returns:
+      tokens: Each thread's token; empty for an input that hands none well formed.
+
+    """
+    if sent.kind != "UserMessage":
+        return {}
+    try:
+        extra = stored_record(sent.payload, UserMessage).extra
+        return from_plain(extra.get(LINE_ACTION_TOKENS), dict[str, str])
+    except ReadError:
+        return {}
 
 
 def told_canvas(message: AgentMessage) -> UUID | None:
