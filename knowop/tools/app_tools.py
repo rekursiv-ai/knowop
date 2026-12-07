@@ -58,7 +58,8 @@ APP_SEND_DESCRIPTION: Final = (
     "it needs, and its mentions notify no one. `details`, Markdown too, is folded "
     'under a collapsed "Read more" below `content` in the same message; past what '
     "one message folds (10 parts of 3,000 characters), the rest folds in messages "
-    "after it. AgentSend messages other agents, and "
+    "after it; `details` shows headings, bold, lists, links and code, no tables or "
+    "quotes. AgentSend messages other agents, and "
     "reaches the person in KnowOp Chat when sent to `user`; AppSend reaches people "
     "where they talk, in that app. Calls to one thread run in the order made, except "
     "a call run in the background, which nothing orders."
