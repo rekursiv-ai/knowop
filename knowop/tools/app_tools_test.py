@@ -8,11 +8,14 @@ sagent's agent nowhere but ``process/``. The tools as an agent calls them, throu
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partialmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import asyncio
 import os
+
+from trackinizer.lib.posix.child import Child
 
 import pytest
 
@@ -29,6 +32,9 @@ _ECHO: Final = """#!/bin/sh
 printf 'argv:'; printf ' [%s]' "$@"; printf '\\nstdin:'; cat
 """
 """A ``chat-thread`` that says the words and the stdin it was handed."""
+
+_EXITED: Final = Child.exited
+"""How a child is waited for, kept before a test makes that wait run out of time."""
 
 _CUT: Final = "[older messages cut to fit one result; a smaller limit reads fewer]\n"
 """The line AppRead puts first when it keeps only a thread's newest messages."""
@@ -322,13 +328,13 @@ async def test_a_failure_of_either_tool_is_raised_as_the_calls_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("then", "timeout_sec", "why"),
+    ("then", "why"),
     [
-        ("exit 1", 10.0, "chat-thread exited 1: refused"),
+        ("exit 1", "chat-thread exited 1: refused"),
         (
-            "exec sleep 30",
-            0.05,
-            "chat-thread did not finish within 0.05 s, so it was stopped.",
+            # Its output closed, so the call has read all of it when its time runs out.
+            "exec sleep 30 >&- 2>&-",
+            "chat-thread did not finish within 10 s, so it was stopped.",
         ),
     ],
     ids=["nonzero exit", "timeout"],
@@ -338,7 +344,6 @@ async def test_a_failed_send_names_each_post_it_printed_first(
     monkeypatch: pytest.MonkeyPatch,
     *,
     then: str,
-    timeout_sec: float,
     why: str,
 ) -> None:
     """A retry must not post them again; of the rest nothing is known."""
@@ -347,9 +352,11 @@ async def test_a_failed_send_names_each_post_it_printed_first(
         tmp_path,
         f"#!/bin/sh\necho confirmed-1\necho confirmed-2\necho refused >&2\n{then}\n",
     )
+    if then.startswith("exec sleep"):
+        _out_of_time_at_the_wait(monkeypatch)
 
     with pytest.raises(RuntimeError) as failed:
-        _ = await AppTools(timeout_sec=timeout_sec).send(to=_THREAD, content="hi")
+        _ = await AppTools(timeout_sec=10.0).send(to=_THREAD, content="hi")
 
     assert str(failed.value) == (
         f"{why} Before it stopped it printed confirmed-1 confirmed-2; what became of "
@@ -367,11 +374,13 @@ async def test_a_call_past_its_time_stops_what_chat_thread_started_too(
     _on_path(
         monkeypatch,
         tmp_path,
-        f"#!/bin/sh\nsleep 30 &\necho $! > {started}\nexec sleep 30\n",
+        f"#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > {started}\n"
+        "exec sleep 30 >&- 2>&-\n",
     )
+    _out_of_time_at_the_wait(monkeypatch)
 
-    with pytest.raises(RuntimeError):
-        _ = await AppTools(timeout_sec=0.05).read(thread=_THREAD, context=_Room())
+    with pytest.raises(RuntimeError, match="did not finish within 10 s"):
+        _ = await AppTools(timeout_sec=10.0).read(thread=_THREAD, context=_Room())
 
     with pytest.raises(ProcessLookupError):
         os.kill(int(started.read_text()), 0)
@@ -526,6 +535,27 @@ class _Room:
 
 # An empty ``body`` puts none there: ``PATH`` then holds the system's folders alone,
 # where no ``chat-thread`` is.
+# A real deadline short enough for a test races a loaded host, which may not even have
+# started the fake by then: the call's time runs out instead where it waits for the
+# fake to exit, once it has read all the fake printed.
+def _out_of_time_at_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the call's first wait for ``chat-thread`` to exit run out of time."""
+    monkeypatch.setattr(Child, "exited", partialmethod(_out_of_time_once, waits=[]))
+
+
+async def _out_of_time_once(
+    child: Child,
+    *,
+    waits: list[Child],
+    poll_sec: float = 0.01,
+) -> int:
+    """Raise as a deadline does at the first wait in ``waits``; wait as usual after."""
+    if not waits:
+        waits.append(child)
+        raise TimeoutError
+    return await _EXITED(child, poll_sec=poll_sec)
+
+
 def _on_path(monkeypatch: pytest.MonkeyPatch, folder: Path, body: str) -> str:
     """Put a ``chat-thread`` holding ``body`` first on ``PATH``; return its path."""
     path = folder / "chat-thread"

@@ -431,8 +431,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.17.dev1+gede8ff965"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#ede8ff9656f3002ef45fa8400cdc6484f8b59160" }
+version = "0.1.17.dev2+g297f07ace"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#297f07acec3a5535d9001ee4545aacc2b71afb91" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -2993,8 +2993,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.9.dev11+gaa4a9a9fa"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#aa4a9a9fa88731a426d92ef9cd69b18c205b39ba" }
+version = "0.2.9.dev12+g2ca252b4f"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#2ca252b4f12fc2316170420192d0432a37a70cbd" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },
@@ -3324,8 +3324,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.18.dev9+gc43810c7b"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#c43810c7b90401e9630cac2ff8a4a03a76f13815" }
+version = "0.1.18.dev10+gd4bd7de31"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#d4bd7de310a199d463146bf375d3c5baddd91204" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
