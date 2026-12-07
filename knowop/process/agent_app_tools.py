@@ -16,7 +16,7 @@ Typical usage example:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from sagent.journal.types import UncategorizedToolResult
 from sagent.tools.display import ToolDisplay
@@ -62,6 +62,10 @@ class AppSend:
 
         to: Annotated[str, "The thread's id, such as slack:C0123ABC:1700000000.000100."]
         content: Annotated[str, "The message, in Markdown."]
+        details: Annotated[
+            str,
+            'Markdown folded under a collapsed "Read more" below `content`.',
+        ] = ""
 
     name = APP_SEND_TOOL
     description = APP_SEND_DESCRIPTION
@@ -100,7 +104,8 @@ class AppSend:
         arguments: Mapping[str, PlainTree],
     ) -> _Answer:
         a = parse(arguments, AppSend.Arguments)
-        return _answer(context, await self.app.send(to=a.to, content=a.content))
+        said = await self.app.send(to=a.to, content=a.content, details=a.details)
+        return _answer(context, said)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,9 +122,20 @@ class AppRead:
         ]
         limit: Annotated[
             int,
-            "The newest messages to print; 0 for the app's own page.",
+            "The newest messages to print, or with `query` the most hits (at most "
+            "20); 0 for the app's own page.",
             Arg(minimum=0),
         ] = 0
+        query: Annotated[
+            str,
+            "Search the app's public messages, as the bot answering `thread`, with "
+            "Slack's filters: from:<@U…>, in:<#C…>, before: and after: YYYY-MM-DD.",
+        ] = ""
+        cursor: Annotated[str, "With `query`, where the next page starts."] = ""
+        sort: Annotated[
+            Literal["score", "timestamp"],
+            "With `query`: best match first, or newest first.",
+        ] = "score"
 
     name = APP_READ_TOOL
     description = APP_READ_DESCRIPTION
@@ -158,7 +174,17 @@ class AppRead:
         arguments: Mapping[str, PlainTree],
     ) -> _Answer:
         a = parse(arguments, AppRead.Arguments)
-        said = await self.app.read(thread=a.thread, limit=a.limit, context=context)
+        said = (
+            await self.app.search(
+                thread=a.thread,
+                query=a.query,
+                limit=a.limit,
+                cursor=a.cursor,
+                sort=a.sort,
+            )
+            if a.query
+            else await self.app.read(thread=a.thread, limit=a.limit, context=context)
+        )
         return _answer(context, said)
 
 

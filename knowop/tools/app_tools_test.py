@@ -8,8 +8,10 @@ sagent's agent nowhere but ``process/``. The tools as an agent calls them, throu
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from pathlib import Path
+from typing import TYPE_CHECKING, Final, Literal
 
+import asyncio
 import os
 
 import pytest
@@ -19,7 +21,6 @@ from knowop.tools.app_tools import APP_READ_DESCRIPTION, APP_SEND_DESCRIPTION, A
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from pathlib import Path
 
 
 _THREAD: Final = "slack:C0GENERAL:1790000000.000001"
@@ -121,6 +122,104 @@ async def test_app_read_names_no_limit_unless_given_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit", "cursor", "sort", "options"),
+    [
+        (0, "", "score", "[--sort] [score]"),
+        (5, "Q1", "timestamp", "[--limit] [5] [--cursor] [Q1] [--sort] [timestamp]"),
+    ],
+    ids=["the defaults", "every option"],
+)
+async def test_app_search_hands_the_threads_token_on_stdin_never_in_argv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    limit: int,
+    cursor: str,
+    sort: Literal["score", "timestamp"],
+    options: str,
+) -> None:
+    """The latest token the gateway handed for the thread; a query is no option."""
+    _on_path(monkeypatch, tmp_path, _ECHO)
+    app = AppTools()
+    app.tokens.update({_THREAD: "atok-old"})
+    app.tokens.update({_THREAD: "atok-1", "slack:C0OTHER:1.2": "atok-2"})
+
+    said = await app.search(
+        thread=_THREAD,
+        query="-h from:<@U0DAN>",
+        limit=limit,
+        cursor=cursor,
+        sort=sort,
+    )
+
+    assert said == (
+        f"argv: [search] {options} [--] [{_THREAD}] [-h from:<@U0DAN>]\nstdin:atok-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_app_search_of_a_thread_with_no_token_asks_to_be_mentioned_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process started since the thread's last mention holds no token for it."""
+    _on_path(monkeypatch, tmp_path, "#!/bin/sh\necho ran > ran\n")
+
+    with pytest.raises(RuntimeError, match="mention me again to search") as refused:
+        _ = await AppTools().search(thread=_THREAD, query="loss")
+
+    assert _THREAD in str(refused.value)
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_token_slack_refuses_says_to_mention_again_and_is_not_retried(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Slack's ``invalid_action_token``: expired, or never this app's."""
+    calls = tmp_path / "calls"
+    _on_path(
+        monkeypatch,
+        tmp_path,
+        f"#!/bin/sh\necho x >> {calls}\n"
+        "echo 'Error: Slack answered invalid_action_token' >&2\nexit 1\n",
+    )
+    app = AppTools()
+    app.tokens[_THREAD] = "atok-expired"
+
+    with pytest.raises(RuntimeError) as refused:
+        _ = await app.search(thread=_THREAD, query="loss")
+
+    assert str(refused.value) == (
+        "chat-thread exited 1: Error: Slack answered invalid_action_token. Slack "
+        "refused the thread's action token, which may have expired: mention me "
+        "again to search."
+    )
+    assert calls.read_text() == "x\n"
+
+
+@pytest.mark.asyncio
+async def test_any_other_search_refusal_is_said_as_chat_thread_said_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_path(
+        monkeypatch,
+        tmp_path,
+        "#!/bin/sh\necho 'Error: Rate limited by slack' >&2\nexit 1\n",
+    )
+    app = AppTools()
+    app.tokens[_THREAD] = "atok-1"
+
+    with pytest.raises(RuntimeError) as refused:
+        _ = await app.search(thread=_THREAD, query="loss")
+
+    assert str(refused.value) == "chat-thread exited 1: Error: Rate limited by slack"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("to", [_THREAD, "-h"], ids=["a thread", "spelled -h"])
 async def test_app_send_hands_the_content_on_stdin_never_in_argv(
     tmp_path: Path,
@@ -133,6 +232,35 @@ async def test_app_send_hands_the_content_on_stdin_never_in_argv(
     said = await AppTools().send(to=to, content=content)
 
     assert said == f"argv: [reply] [--] [{to}] [-]\nstdin:{content}"
+
+
+@pytest.mark.asyncio
+async def test_app_send_hands_its_details_in_a_file_gone_once_it_ran(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Details, as long as content, stay out of argv; stdin carries the content."""
+    _on_path(
+        monkeypatch,
+        tmp_path,
+        "#!/bin/sh\n"
+        'printf \'%s %s %s %s %s\\n\' "$1" "$2" "$4" "$5" "$6"\n'
+        "printf '%s\\n' \"$3\"\n"
+        "cat \"$3\"; printf '\\nstdin:'; cat\n",
+    )
+
+    said = await AppTools().send(
+        to=_THREAD,
+        content="the gist",
+        details="--why $(rm -rf ~)\nsecond line",
+    )
+
+    words, path, rest = said.split("\n", 2)
+    assert words == f"reply --details -- {_THREAD} -"
+    assert rest == "--why $(rm -rf ~)\nsecond line\nstdin:the gist"
+    # Named for its maker, so a leftover in the temp folder says whose it is.
+    assert Path(path).name.startswith("app-tools-")
+    assert not await asyncio.to_thread(Path(path).exists)
 
 
 @pytest.mark.asyncio
@@ -355,6 +483,10 @@ def test_each_description_says_how_it_differs_from_agent_send() -> None:
         assert "slack:<channel>:<root ts>" in description
     assert "AgentSend" in APP_SEND_DESCRIPTION
     assert "`user`" in APP_SEND_DESCRIPTION
+    # The overflow of a fold is the model's to expect: it posts as more messages.
+    assert "`details`" in APP_SEND_DESCRIPTION
+    assert "Read more" in APP_SEND_DESCRIPTION
+    assert "messages after it" in APP_SEND_DESCRIPTION
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

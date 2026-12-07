@@ -146,6 +146,7 @@ def place_run(
     environ: Mapping[str, str],
     cwd: Path | None,
     name: str = "",
+    workspace: str = "",
 ) -> SessionPlacement | None:
     """Place the run's session; on a refusal warn once and return ``None``.
 
@@ -156,6 +157,8 @@ def place_run(
       cwd: The run's working directory; ``None`` for a run on another host, whose
         checkout this one cannot read.
       name: The name its chat's tab opens with; empty leaves the tab as it is.
+      workspace: The title of a workspace made for it when the server's rules find
+        none, as a Slack thread's session asks; empty for the default workspace.
 
     Returns:
       placement: The server's answer, or ``None`` when it could not be had.
@@ -165,6 +168,7 @@ def place_run(
         canvas=canvas_from_env(environ),
         git=None if cwd is None else git_ref(cwd),
         name=name or None,
+        workspace=workspace or None,
     )
     try:
         answer = client.post(

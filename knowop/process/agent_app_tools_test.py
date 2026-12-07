@@ -16,7 +16,7 @@ from treekle import PlainTree, from_plain
 import pytest
 
 from knowop.process.main import agent_tools
-from knowop.tools.app_tools import APP_READ_TOOL, APP_SEND_TOOL
+from knowop.tools.app_tools import APP_READ_TOOL, APP_SEND_TOOL, AppTools
 from knowop.tools.canvas import CanvasTools
 from knowop.tools.knowop import KnowOpTools
 from knowop.tools.records import Records
@@ -40,8 +40,14 @@ _CUT: Final = "[older messages cut to fit one result; a smaller limit reads fewe
 def test_app_send_takes_agent_sends_names_and_app_read_a_thread() -> None:
     tools = _tools()
 
-    assert _arguments(tools[APP_SEND_TOOL]) == ({"to", "content"}, ["to", "content"])
-    assert _arguments(tools[APP_READ_TOOL]) == ({"thread", "limit"}, ["thread"])
+    assert _arguments(tools[APP_SEND_TOOL]) == (
+        {"to", "content", "details"},
+        ["to", "content"],
+    )
+    assert _arguments(tools[APP_READ_TOOL]) == (
+        {"thread", "limit", "query", "cursor", "sort"},
+        ["thread"],
+    )
 
 
 def test_both_tools_key_a_call_on_its_thread_and_name_it() -> None:
@@ -76,6 +82,28 @@ async def test_app_read_passes_its_limit_on(
 
 
 @pytest.mark.asyncio
+async def test_app_read_with_a_query_searches_as_the_bot_of_its_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The token the process holds for the thread goes on stdin, never in the call."""
+    _on_path(monkeypatch, tmp_path, '#!/bin/sh\necho "$@"\ncat\n')
+    app = AppTools()
+    app.tokens[_THREAD] = "atok-1"
+
+    result = await settled(
+        _tools(app)[APP_READ_TOOL].call(
+            ToolContext(),
+            {"thread": _THREAD, "query": "from:<@U0DAN> loss", "limit": 2},
+        ),
+    )
+
+    assert result.text() == (
+        f"search --limit 2 --sort score -- {_THREAD} from:<@U0DAN> loss\natok-1"
+    )
+
+
+@pytest.mark.asyncio
 async def test_app_send_answers_each_post_s_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -91,6 +119,23 @@ async def test_app_send_answers_each_post_s_id(
         "1.2\n1.3\n",
         UncategorizedToolResult(),
     )
+
+
+@pytest.mark.asyncio
+async def test_app_send_passes_its_details_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_path(monkeypatch, tmp_path, '#!/bin/sh\necho "$1" "$2"\ncat "$3"\n')
+
+    result = await settled(
+        _tools()[APP_SEND_TOOL].call(
+            ToolContext(),
+            {"to": _THREAD, "content": "the gist", "details": "the why"},
+        ),
+    )
+
+    assert result.text() == "reply --details\nthe why"
 
 
 def test_each_description_says_its_order_holds_in_the_foreground_alone() -> None:
@@ -191,11 +236,12 @@ async def test_one_replys_calls_to_a_thread_run_in_the_order_called(
     assert done.read_text().splitlines() == order
 
 
-def _tools() -> dict[str, Tool]:
+def _tools(app: AppTools | None = None) -> dict[str, Tool]:
     """Return each tool ``agent_tools`` gives, by name, the app tools among them."""
     made = agent_tools(
         CanvasTools(Mock(), canvas_id=None, settings={"type": "object"}),
         KnowOpTools(Mock(), session_id=None, records=Records("http://x", api_key="")),
+        app=app or AppTools(),
         apps=True,
     )
     return {each.name: each for each in made}

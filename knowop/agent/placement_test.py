@@ -180,6 +180,28 @@ def test_a_run_on_another_host_asks_by_its_name_and_reads_no_checkout_here(
     git_commands.assert_not_called()
 
 
+def test_a_run_that_names_a_workspace_asks_for_it_by_title(git_commands: Mock) -> None:
+    """A Slack thread's session, which a service account places only so."""
+    client = _Client()
+
+    placed = place_run(
+        client,
+        session_id=_SESSION,
+        environ={},
+        cwd=None,
+        workspace="#general: Why is the loss flat?",
+    )
+
+    assert placed == SessionPlacement(workspace_id=UUID(int=2))
+    assert client.asked == [
+        (
+            f"/api/sessions/{_SESSION}/place",
+            {"workspace": "#general: Why is the loss flat?"},
+        ),
+    ]
+    git_commands.assert_not_called()
+
+
 def test_a_failed_ask_warns_and_leaves_the_run_unplaced(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
