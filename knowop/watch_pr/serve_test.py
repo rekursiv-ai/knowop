@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.posix.systemd import Scoping
@@ -157,10 +158,32 @@ _HOLDER = (
 )
 
 
+def _no_systemd(argv: Sequence[str]) -> tuple[int, str]:
+    """Answer Scoping's probe as a host without a user systemd does."""
+    del argv
+    return 127, ""
+
+
+def _soon(seconds: float) -> None:
+    """Look at the lock again sooner than detach's 0.1 s: the child is quick."""
+    del seconds
+    time.sleep(0.005)  # house-ignore[sleep] -- Only the child's lock shows it serves.
+
+
+@pytest.fixture
+def unscoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the serve bare: the scope's own probe costs 33 ms a detach.
+
+    Starting in a scope is test_a_detached_serve_that_never_serves_is_given_up's.
+    """
+    monkeypatch.setattr(serve_module, "Scoping", partial(Scoping, run=_no_systemd))
+
+
+@pytest.mark.usefixtures("unscoped")
 def test_a_detached_serve_is_started_once_and_outlives_the_call(tmp_path: Path) -> None:
     held = files(tmp_path)
-    command = [sys.executable, "-c", _HOLDER, str(held.lock)]
-    pid = detach(command, files=held)
+    command = [sys.executable, "-S", "-c", _HOLDER, str(held.lock)]
+    pid = detach(command, files=held, sleep=_soon)
     try:
         assert pid != os.getpid()
         assert serving(held) == pid
@@ -170,10 +193,15 @@ def test_a_detached_serve_is_started_once_and_outlives_the_call(tmp_path: Path) 
         os.kill(pid, 9)
 
 
+@pytest.mark.usefixtures("unscoped")
 def test_a_detached_serve_that_ends_says_where_its_log_is(tmp_path: Path) -> None:
     held = files(tmp_path)
     with pytest.raises(ServingError, match=r"see .*serve\.log"):
-        _ = detach([sys.executable, "-c", "print('no gh')"], files=held)
+        _ = detach(
+            [sys.executable, "-S", "-c", "print('no gh')"],
+            files=held,
+            sleep=_soon,
+        )
     assert held.log.read_text() == "no gh\n"
 
 

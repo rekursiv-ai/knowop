@@ -63,16 +63,25 @@ class _Shell:
 def test_a_login_shell_s_environment_is_taken_whole_less_the_marker_and_runtime_dir(
     tmp_path: Path,
 ) -> None:
-    """A real ``sh``: it reads ``~/.profile``, which sees it is resolving, and talks."""
-    (tmp_path / ".profile").write_text(
+    """A real shell sees it is resolving, talks, exports, and runs the probe.
+
+    Not a login ``sh``: one sources the host's ``/etc/profile`` first, 90 ms here.
+    The script does what the old test's ``~/.profile`` did; it reads no profile.
+    """
+    shell = tmp_path / "shell"
+    shell.write_text(
+        "#!/bin/sh\n"
         "echo noise from the profile\n"
         "export FROM_PROFILE=1\n"
-        'export SAW_MARKER="$KNOWOP_RESOLVING_ENVIRONMENT"\n',
+        'export SAW_MARKER="$KNOWOP_RESOLVING_ENVIRONMENT"\n'
+        # After -i -l -c, the command the login shell would run.
+        'shift 3\nexec /bin/sh -c "$1"\n',
     )
+    shell.chmod(0o755)
     env = {
         "HOME": str(tmp_path),
         "PATH": "/usr/bin:/bin",
-        "SHELL": "/bin/sh",
+        "SHELL": str(shell),
         "FROM_DAEMON": "kept",
         "XDG_RUNTIME_DIR": "/run/user/501",
     }
@@ -104,13 +113,18 @@ def test_a_login_shell_that_outlasts_the_wait_is_killed_and_refused(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A real ``sh`` held up by ``~/.profile``, which says its pid through a pipe."""
+    """A real shell that says its pid through a pipe, then holds up the answer.
+
+    Not a login ``sh``: one sources the host's ``/etc/profile`` first, 90 ms here.
+    """
     said = tmp_path / "said"
     os.mkfifo(said)
-    (tmp_path / ".profile").write_text(f"echo $$ > {said}\nsleep 30\n")
+    shell = tmp_path / "slow-shell"
+    shell.write_text(f"#!/bin/sh\necho $$ > {said}\nsleep 30\n")
+    shell.chmod(0o755)
     hurried = _Hurried(said)
     monkeypatch.setattr(asyncio, "wait_for", hurried)
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "SHELL": str(shell)}
 
     with pytest.raises(ShellEnvError, match="in a reasonable time"):
         _ = resolved(env)
