@@ -487,6 +487,8 @@ def test_each_description_says_how_it_differs_from_agent_send() -> None:
     assert "`details`" in APP_SEND_DESCRIPTION
     assert "Read more" in APP_SEND_DESCRIPTION
     assert "messages after it" in APP_SEND_DESCRIPTION
+    # Measured: a fold shows no table, quote or rule, so the model must not use one.
+    assert "no tables or quotes" in APP_SEND_DESCRIPTION
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
