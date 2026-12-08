@@ -2794,6 +2794,7 @@ async def test_a_halt_for_all_halts_every_agent_and_chats_halt_the_root_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     critic_halts: list[str | None] = []
+    killed: list[tuple[str, types.ToolHalt]] = []
 
     def halted(*, sender: str | None = None) -> None:
         critic_halts.append(sender)
@@ -2810,9 +2811,11 @@ async def test_a_halt_for_all_halts_every_agent_and_chats_halt_the_root_alone(
         )
         _ = opened.team.join(critic, label="critic")
         monkeypatch.setattr(critic.runtime, "halt", halted)
+        for label, agent in (("root", opened.agent), ("critic", critic)):
+            _kept_kills(monkeypatch, agent, label=label, killed=killed)
         _ = await relay.send("ModelHalt", {"py/object": "ModelHalt"})
         _ = await relay.seen(_is("event", event="ModelHalt"))
-        chats = (opened.halts, list(critic_halts))
+        chats = (opened.halts, list(critic_halts), list(killed))
         _ = await relay.send("ModelHalt", {"py/object": "ModelHalt"}, recipient="all")
         await relay.until(
             lambda: len(relay.every(_is("event", event="ModelHalt"))) == 2,
@@ -2820,9 +2823,32 @@ async def test_a_halt_for_all_halts_every_agent_and_chats_halt_the_root_alone(
         await relay.close(CLOSE_TAKEN_OVER)
         _ = await _exited(task)
 
-    assert chats == (1, [])
+    assert chats == (1, [], [])
     # Each agent is told who asked: the author the server set.
     assert (opened.halts, critic_halts) == (2, ["ada@x.y"])
+    # Every call of every agent is stopped too, background ones included.
+    assert killed == [
+        ("root", types.ToolHalt(sender="ada@x.y")),
+        ("critic", types.ToolHalt(sender="ada@x.y")),
+    ]
+
+
+def _kept_kills(
+    monkeypatch: pytest.MonkeyPatch,
+    agent: Agent,
+    *,
+    label: str,
+    killed: list[tuple[str, types.ToolHalt]],
+) -> None:
+    """Keep each ``ToolHalt`` pushed on ``agent``'s runtime in ``killed``, under ``label``."""
+    push = agent.runtime.push
+
+    def kept(event: types.RuntimeEvent) -> None:
+        if isinstance(event, types.ToolHalt):
+            killed.append((label, event))
+        push(event)
+
+    monkeypatch.setattr(agent.runtime, "push", kept)
 
 
 @pytest.mark.asyncio
