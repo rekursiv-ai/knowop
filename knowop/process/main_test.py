@@ -22,7 +22,6 @@ import base64
 import contextlib
 import ctypes
 import errno
-import gc
 import io
 import itertools
 import json
@@ -3109,10 +3108,10 @@ async def test_a_spawn_that_ended_is_held_no_longer(
         _ = await relay.send("Command", {"line": "/spawn agent-1\nlook"})
         async with asyncio.timeout(5):
             _ = await spawns.ended.wait()
-        # A done task's callbacks run as the loop next turns.
+        # A done task's callbacks run as the loop next turns. No collection: a
+        # reference cycle that kept the task past its last reference fails here.
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        _ = gc.collect()
         kept = [each() is not None for each in spawns.tasks]
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
