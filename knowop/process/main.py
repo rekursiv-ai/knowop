@@ -1549,11 +1549,15 @@ async def _delivered(
             continue
         app.tokens.update(told_tokens(sent))
         # A root's halt leaves its sub-agents' calls running, each on a runtime of
-        # its own; one for ``all``, the server's when the owner can no longer pay,
-        # halts every agent here.
-        if isinstance(message, types.ModelHalt):
-            for halted in team.values() if sent.recipient == "all" else (agent,):
+        # its own; one for ``all``, the server's when the owner can no longer pay or
+        # a Stop from an app, halts every agent here and stops every call of each:
+        # a halt alone leaves its calls running, detached.
+        if isinstance(message, types.ModelHalt) and sent.recipient == "all":
+            for halted in team.values():
                 halted.runtime.halt(sender=message.sender)
+                halted.runtime.push(types.ToolHalt(sender=message.sender))
+        elif isinstance(message, types.ModelHalt):
+            agent.runtime.halt(sender=message.sender)
         elif isinstance(message, AgentMessage) and sent.booked is not None:
             relay.deliver(message, booked=sent.booked)
         else:
