@@ -405,6 +405,12 @@ class Publisher:
     # them up as it is built: no change of the team tells of them.
     def _joined(self) -> None:
         """Hear each child that joined the team at work, and one with a journal save it."""
+        # A kill closes a child's journal once it leaves (``Team._close``): an upload
+        # after, the stop's catch-up among them, would read a closed journal.
+        present = {self._team[label].session.journal.path for label in self._team}
+        for path, journal in self._journals.items():
+            if journal is not self._root and path not in present:
+                journal.let_go()
         for label in self._team:
             agent = self._team[label]
             if agent is self._agent:
@@ -756,8 +762,15 @@ class _Journal:
     async def caught_up(self) -> None:
         """Upload until the journal is caught up, or an answer ends it."""
         self.upload()
-        if self._uploading is not None:
+        # One let go is cancelled: awaited, it would cancel its caller.
+        if self._uploading is not None and not self._gone:
             await self._uploading
+
+    def let_go(self) -> None:
+        """Upload no more, as an answer no retry changes ends it; stop one running."""
+        self._stopped()
+        if self._uploading is not None:
+            _ = self._uploading.cancel()
 
     async def aclose(self) -> None:
         """Stop the upload running, if one is."""
@@ -797,8 +810,7 @@ class _Journal:
                     self._next += count - len(pending)
             except (ClientError, _NoSpawnerError) as error:
                 if self._ends(error):
-                    self._gone = True
-                    self._settled.set()
+                    self._stopped()
                     return
                 logger.warning("upload failed, trying again: %s", error)
                 await asyncio.sleep(next(delays))
@@ -809,6 +821,11 @@ class _Journal:
                     body.idx,
                 )
             delays = retry_delays()
+
+    def _stopped(self) -> None:
+        """Take no more uploads, and settle any wait for its session."""
+        self._gone = True
+        self._settled.set()
 
     async def _part_opened(self) -> _Part:
         """Return where the records are stored, opening it at the first call."""
