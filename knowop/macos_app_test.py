@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from subprocess import Popen
 from typing import TYPE_CHECKING
 
+import contextlib
 import hashlib
+import os
 import plistlib
 import shutil
 import signal
@@ -18,7 +21,7 @@ from knowop.menubar import ICON
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Generator, Sequence
 
 
 _DARWIN = sys.platform == "darwin"
@@ -214,6 +217,13 @@ def test_a_built_app_starts(app: Path) -> None:
     assert _codesign(macos_app.probe(app)) == (0, "")
 
 
+def test_the_probe_starts_the_apps_python_as_its_command_does(tmp_path: Path) -> None:
+    """A probe run any other way vouches for a start the launcher never makes."""
+    app = tmp_path / "KnowOp.app"
+
+    assert macos_app.probe(app) == [*macos_app.command(app)[:-1], "-c", ""]
+
+
 def test_the_app_runs_a_command_with_its_arguments_and_exit_code(app: Path) -> None:
     code, out = _codesign(
         [*macos_app.command(app), "/bin/sh", "-c", 'echo "[$1]"; exit 7', "-", "a b"],
@@ -223,17 +233,75 @@ def test_the_app_runs_a_command_with_its_arguments_and_exit_code(app: Path) -> N
 
 
 def test_the_app_gives_a_signal_to_its_command_and_exits_as_it_did(app: Path) -> None:
-    script = 'trap "exit 9" TERM; echo up; sleep 30 & wait'
-    with subprocess.Popen(  # noqa: S603 -- the app just built, fixed words.
-        [*macos_app.command(app), "/bin/sh", "-c", script],
-        stdout=subprocess.PIPE,
-        text=True,
-    ) as kept:
+    with _started([*macos_app.command(app), "/bin/sh", "-c", _TRAPPED]) as kept:
         assert kept.stdout is not None
         assert kept.stdout.readline() == "up\n"
         kept.send_signal(signal.SIGTERM)
 
         assert kept.wait(timeout=5) == 9
+
+
+def test_a_signal_before_the_app_has_its_commands_pid_is_given_to_it(
+    app: Path,
+    tmp_path: Path,
+) -> None:
+    """A signal between the command's start and ``posix_spawn``'s return still arrives.
+
+    ``held.py`` runs the app's ``keep.py`` with ``os.posix_spawn`` returning only
+    once stdin closes, so the signal lands in that window every time.
+    """
+    held = tmp_path / "held.py"
+    held.write_text(
+        "import os\n"
+        "import runpy\n"
+        "import sys\n"
+        "\n"
+        "spawn = os.posix_spawn\n"
+        "\n"
+        "\n"
+        "def held(*args, **kwargs):\n"
+        "    child = spawn(*args, **kwargs)\n"
+        "    sys.stdin.read()\n"
+        "    return child\n"
+        "\n"
+        "\n"
+        "os.posix_spawn = held\n"
+        "sys.argv = sys.argv[1:]\n"
+        'runpy.run_path(sys.argv[0], run_name="__main__")\n',
+    )
+    executable, *flags, keep = macos_app.command(app)
+    with _started(
+        [executable, *flags, str(held), keep, "/bin/sh", "-c", _TRAPPED],
+        stdin=subprocess.PIPE,
+    ) as kept:
+        assert kept.stdin is not None
+        assert kept.stdout is not None
+        assert kept.stdout.readline() == "up\n"
+        kept.send_signal(signal.SIGTERM)
+        kept.stdin.close()
+
+        assert kept.wait(timeout=5) == 9
+
+
+def test_the_apps_command_starts_with_the_signal_mask_the_app_started_with(
+    app: Path,
+) -> None:
+    """The command's mask is the app's from before it held the signals it passes on."""
+    probe = (
+        "import signal; print(*map(int, signal.pthread_sigmask(signal.SIG_BLOCK, ())))"
+    )
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+    try:
+        code, out = _codesign(
+            [*macos_app.command(app), sys.executable, "-I", "-S", "-c", probe],
+        )
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+    assert (code, sorted(map(int, out.split()))) == (
+        0,
+        sorted(map(int, before | {signal.SIGUSR1})),
+    )
 
 
 def test_a_command_a_signal_killed_exits_as_a_shell_says(app: Path) -> None:
@@ -304,6 +372,29 @@ def test_macos_verifies_a_replaced_app(app: Path, tmp_path: Path) -> None:
     macos_app.install(stale, _codesign)
 
     assert _codesign(["codesign", "--verify", "--strict", str(stale)]) == (0, "")
+
+
+_TRAPPED = 'trap "exit 9" TERM; echo up; sleep 30 & wait'
+"""A command that says it is up, then exits 9 on SIGTERM."""
+
+
+@contextlib.contextmanager
+def _started(argv: Sequence[str], stdin: int | None = None) -> Generator[Popen[str]]:
+    """Start ``argv`` in a session of its own, killed whole however the test ends."""
+    with Popen(  # noqa: S603 -- the app just built, fixed words.
+        argv,
+        stdin=stdin,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as started:
+        try:
+            yield started
+        finally:
+            # Popen's exit waits for an app still waiting on its command, past the
+            # test's timeout; the command's ``sleep`` outlives even an app that exited.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(started.pid, signal.SIGKILL)
 
 
 if __name__ == "__main__":
