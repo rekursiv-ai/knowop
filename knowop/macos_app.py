@@ -46,17 +46,19 @@ import os
 import signal
 import sys
 
-child = 0
+passed = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 def forward(number, _frame):
-    if child:
-        os.kill(child, number)
+    os.kill(child, number)
 
 
-for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+# Held until ``child`` is set: one that came before would find no command to go to.
+mask = signal.pthread_sigmask(signal.SIG_BLOCK, passed)
+for number in passed:
     signal.signal(number, forward)
-child = os.posix_spawn(sys.argv[1], sys.argv[1:], os.environ)
+child = os.posix_spawn(sys.argv[1], sys.argv[1:], os.environ, setsigmask=mask)
+signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
 sys.exit(128 - code if code < 0 else code)
 """
