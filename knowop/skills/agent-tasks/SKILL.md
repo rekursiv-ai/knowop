@@ -24,7 +24,8 @@ or to the person.
    one fits, or file a sub-issue that `narrows` it for a part of your own; file a
    new one only when none fits, linked under the issue it serves (`narrows`).
 2. Plan: once the person agrees a plan, write it into the issue's description:
-   the goal, the steps, and how each is checked.
+   the goal, the steps, and how each is checked. For a staff report, load `trax`
+   during planning and add a final step to file and verify the report Artifact.
 3. Work: link each result's evidence to the issue as it lands, and each pull
    request you open, as a code change whose description is its link:
    `issue M produced codechange sha to FULL_HEAD_SHA title to "PR #7: TITLE"
@@ -35,7 +36,10 @@ or to the person.
    "Open questions" in the description. When the person answers, write their answer,
    in their words, under it, and what it changed.
 6. Finish: write what was verified into the issue's `validation`. Close it only
-   when the person asks, or when closing is plainly the task.
+   when the person asks, or when closing is plainly the task. For an authorized
+   staff report, file the full report as a Trackinizer Artifact. Link it to its
+   issue or producing session, read it back, and cite `Artifact#N` in the handoff.
+   A local file alone is a draft. If filing is not authorized, say so.
 
 ## Say who wrote it
 
