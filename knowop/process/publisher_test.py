@@ -1380,6 +1380,46 @@ async def test_an_agent_that_takes_the_label_another_left_is_heard_as_its_own(
     ]
 
 
+# A kill closes the child's journal once it leaves (``Team._close``); the stop's last
+# catch-up then read the closed journal and the process ended with its traceback.
+@pytest.mark.asyncio
+async def test_the_catch_up_passes_by_the_journal_of_a_child_that_left(
+    tmp_path: Path,
+) -> None:
+    team = Team(catalog=ModelCatalog(factories={}))
+    journal = JsonlJournal(tmp_path / _FOLDER / "session.jsonl")
+    kid_journal = JsonlJournal(tmp_path / _FOLDER / uuid4().hex / "session.jsonl")
+    agent = _scripted(tmp_path, reply("noted"), journal=journal)
+    kid = _scripted(tmp_path, reply("pong"), journal=kid_journal)
+    store = _Store()
+    async with journal, agent, team, kid_journal, kid:
+        _ = team.join(agent)
+        _ = team.join(kid, label="kid", parent="Agent")
+        publisher = Publisher(
+            agent,
+            team=team,
+            client=store,
+            session_id=_SESSION,
+            part=_PART,
+            start=0,
+            send=lambda _: None,
+        )
+        try:
+            _ = await kid.send("ping")
+            await publisher.caught_up()
+            [(_, stored)] = store.children.values()
+            uploaded = len(stored)
+            _ = team.leave("kid")
+            await kid_journal.aclose()
+            kid.runtime.publish(types.SessionSaveDue())
+            await publisher.caught_up()
+        finally:
+            await publisher.aclose()
+
+    assert uploaded
+    assert len(stored) == uploaded
+
+
 @pytest.mark.asyncio
 async def test_a_child_that_joins_at_work_goes_up_at_its_own_save_its_secrets_masked(
     tmp_path: Path,
@@ -2314,6 +2354,37 @@ async def test_a_journal_s_close_waits_for_its_upload_to_stop(tmp_path: Path) ->
     upload = journal._uploading
     assert upload is not None
     assert upload.done()
+
+
+# A child's session waits on its spawner's (``_child_part``): one let go mid-upload
+# would else hold it, and the stop's catch-up, forever.
+@pytest.mark.asyncio
+async def test_a_journal_let_go_mid_upload_settles_and_is_caught_up_at_once(
+    tmp_path: Path,
+) -> None:
+    async def opened() -> publisher_module._Part:
+        _ = await asyncio.Event().wait()
+        raise AssertionError("never opened")
+
+    journal = publisher_module._Journal(
+        _scripted(tmp_path),
+        client=_Store(),
+        redactor=None,
+        opened=opened,
+        ends=lambda _error: False,
+    )
+    journal.upload()
+    await asyncio.sleep(0)
+    journal.let_go()
+    async with asyncio.timeout(1):
+        await journal.caught_up()
+        with pytest.raises(publisher_module._NoSpawnerError):
+            _ = await journal.session()
+    # A turn of the loop for the cancel to land; no close cancels it here.
+    await asyncio.sleep(0)
+    upload = journal._uploading
+    assert upload is not None
+    assert upload.cancelled()
 
 
 if __name__ == "__main__":
