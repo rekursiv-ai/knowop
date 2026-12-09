@@ -29,6 +29,7 @@ from sagent.tools.types import (
     whole_output,
 )
 from trackinizer.client.errors import ClientError
+from trackinizer.wire.wire_science_chat import CHAT_NOT_SHARED
 from trackinizer.wire.wire_sessions import SessionAgent
 from treekle import PlainTree
 
@@ -212,6 +213,75 @@ async def test_a_send_that_reaches_no_one_is_told_to_its_sender_with_why(
 
     assert _told(team, "worker") == [_not_delivered(why)]
     assert caplog.messages == [f"message from worker to lead#412 not delivered: {why}"]
+
+
+# Its asker posted into this chat, so its person, and so it, may read this one; the
+# server's words are said to a person and say nothing of where the asker reads.
+_LEAVE_IT_HERE = (
+    "this chat may not post into lead#412's (chat_not_shared); if you have an answer "
+    "for it, give it in this chat instead: lead#412 may read it here, as its person "
+    "may post into this chat. Still send your next answer to lead#412 first: its "
+    "person may let yours write there by then"
+)
+# A child writes its own spawned session, which the asker does not read.
+_GIVE_IT_THE_ROOT = (
+    "this chat may not post into lead#412's (chat_not_shared); if you have an answer "
+    "for it, give it to Agent to leave in this chat instead: lead#412 reads this "
+    "chat, not your own session. Still send your next answer to lead#412 first: its "
+    "person may let yours write there by then"
+)
+_REFUSED = (
+    'POST /api/messages -> 403: {"detail":{"code":"chat_not_shared","message":'
+    '"You may not post into that chat; say it in a chat of your own, or ask its '
+    'starter to let you write"}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("sender", "asked", "code", "by_team", "why"),
+    [
+        ("Agent", True, CHAT_NOT_SHARED, False, _LEAVE_IT_HERE),
+        ("worker", True, CHAT_NOT_SHARED, False, _GIVE_IT_THE_ROOT),
+        ("worker", True, CHAT_NOT_SHARED, True, _GIVE_IT_THE_ROOT),
+        ("worker", False, CHAT_NOT_SHARED, False, _REFUSED),
+        ("worker", True, "not_its_process", False, _REFUSED),
+    ],
+    ids=[
+        "the root's reply, not shared",
+        "a child's reply, not shared",
+        "the team's reply, not shared",
+        "an ask, not shared",
+        "a reply, refused otherwise",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_reply_into_a_chat_not_shared_is_told_where_to_answer(
+    team: Team,
+    *,
+    sender: str,
+    asked: bool,
+    code: str,
+    by_team: bool,
+    why: str,
+) -> None:
+    server = _Server(answers=[ClientError(_REFUSED, status_code=403, code=code)])
+    async with ServerRelay(
+        server,
+        session_id=_SESSION,
+        team=team,
+        root="Agent",
+    ) as relay:
+        team.relay = relay
+        if asked:
+            relay.deliver(_from("lead#412", "status?", sender), booked="ask")
+            _ = _told(team, sender)
+        # The team answers for an agent that failed or was halted, as a reply too.
+        if by_team:
+            team.answer(sender, f"[{sender} halted]")
+        else:
+            team.send(sender, "lead#412", "green")
+
+    assert _told(team, sender) == [_not_delivered(why)]
 
 
 @pytest.mark.asyncio

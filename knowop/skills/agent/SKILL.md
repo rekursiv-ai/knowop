@@ -91,7 +91,13 @@ knowop run --on HOST --name NAME --cwd ~/work   # on another host
   shell sends the same with `trax send lead#412 TEXT`. A message shows who sent it,
   as `worker#415`, and is answered by AgentSend to that name. No list of these
   names is shown: an agent learns one by being told it, or by a message from it.
-  A message that reaches no one comes back as `[message refused] ...`.
+  A message that reaches no one comes back to its sender as
+  `Your message to lead#412 was not delivered: ...`, or as `[message refused] ...`
+  from a session that could not take it. A reply refused because its
+  sender's person may not post into the asker's chat is told to be given in the
+  sender's own chat, which the asker reads (`agentsession N records`). The
+  asker's person lets it answer directly by sharing their chat with that person
+  and letting them write.
 - Over HTTP, with a key: `POST /api/sessions/ID/inputs` sends a line,
   `DELETE /api/sessions/ID/process` stops the agent, and
   `GET /api/sessions/ID/lines` follows it.
@@ -137,9 +143,9 @@ typed after `trax`
 key: a command that would change a record, and `send`, `export`, `canvas`, `doctor`,
 `profile` and `env`, answer that they are not available, and nothing is written. A
 `-` or `@path` value reads nothing on this computer. For an agent a daemon or Our
-cloud started, the server keeps its key to the same reads, and of transcripts
-(`agentsession N records`) to its own session's and those of the sessions its agents
-spawned; at a terminal it holds your own key, and the action alone keeps it to reads.
+cloud started, the server keeps its key to the same reads, each to what you may read,
+transcripts (`agentsession N records`) too; at a terminal it holds your own key, and
+the action alone keeps it to reads.
 
 Its `trax.write` action changes records, as the agent: it files, edits, labels,
 charges, links, unlinks, claims and deletes rows

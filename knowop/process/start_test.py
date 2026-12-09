@@ -41,6 +41,55 @@ def test_arguments_keep_the_time_first_and_sagent_words_unchanged(
     assert start.start_args(flags.time_limit, args) == expected
 
 
+@pytest.mark.parametrize(
+    ("args", "flags"),
+    [
+        (("--model", "opus"), ("--append-system-prompt", "Told.", "--model", "opus")),
+        (
+            ("--name", "lead", "--append-system-prompt", "Lead it.", "--model", "o"),
+            (
+                "--name",
+                "lead",
+                "--append-system-prompt",
+                "Told.\n\nLead it.",
+                "--model",
+                "o",
+            ),
+        ),
+        (
+            ("--append-system-prompt", "One.", "--append-system-prompt", "Two."),
+            (
+                "--append-system-prompt",
+                "One.",
+                "--append-system-prompt",
+                "Told.\n\nTwo.",
+            ),
+        ),
+        (
+            ("--append-system-prompt", "One.", "--append-system-prompt=Two.", "--x"),
+            (
+                "--append-system-prompt",
+                "One.",
+                "--append-system-prompt=Told.\n\nTwo.",
+                "--x",
+            ),
+        ),
+    ],
+    ids=[
+        "names-the-flag-when-the-start-appends-none",
+        "ahead-of-the-start-s-own",
+        "in-the-last-it-names-which-sagent-keeps",
+        "after-its-equals-sign",
+    ],
+)
+def test_appended_text_joins_the_system_prompt_sagent_keeps(
+    args: tuple[str, ...],
+    flags: tuple[str, ...],
+) -> None:
+    """The last ``--append-system-prompt`` a start names is the one sagent keeps."""
+    assert start.appended(args, "Told.") == flags
+
+
 @pytest.mark.parametrize("state", ["attached", "starting"])
 def test_attaches_only_the_requested_process(state: str) -> None:
     client = _Server(version=1)
