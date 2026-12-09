@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 _ATTACHED_SEC: Final = 120.0
 
+_APPEND: Final = "--append-system-prompt"
+
 
 class ProcessClient(Protocol):
     """The client calls needed to start and follow an agent process."""
@@ -114,6 +116,34 @@ def start_args(limit: timedelta | None, args: Sequence[str]) -> tuple[str, ...]:
     """Return the process's time limit followed by sagent's arguments."""
     timed = () if limit is None else ("--time", slurm_time(limit))
     return (*timed, *args)
+
+
+def appended(args: Sequence[str], text: str) -> tuple[str, ...]:
+    """Return sagent's ``args`` with ``text`` appended to the agent's system prompt.
+
+    Args:
+      args: A start's sagent flags, each ``--append-system-prompt`` with its value,
+        after it or after ``=``.
+      text: What to append.
+
+    Returns:
+      flags: ``args``, with ``text`` ahead of the prompt ``args`` append, in the last
+        ``--append-system-prompt``, which sagent keeps; ahead of ``args`` when they
+        append none.
+
+    """
+    named = [
+        at
+        for at, word in enumerate(args)
+        if word == _APPEND or word.startswith(f"{_APPEND}=")
+    ]
+    if not named:
+        return (_APPEND, text, *args)
+    at = named[-1]
+    if args[at] == _APPEND:
+        return (*args[: at + 1], f"{text}\n\n{args[at + 1]}", *args[at + 2 :])
+    own = args[at].removeprefix(f"{_APPEND}=")
+    return (*args[:at], f"{_APPEND}={text}\n\n{own}", *args[at + 1 :])
 
 
 def slurm_time(limit: timedelta) -> str:

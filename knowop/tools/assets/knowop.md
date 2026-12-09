@@ -126,9 +126,13 @@ Commands:
   `issue 7 narrows`, `issue 7 produced_by` its links.
 - A row is `Kind#seq` written as `issue 7`, or a UUID; `id UUID` shows the row
   a UUID names, whatever its kind.
-- `agentsession 12 records` prints a session's transcript. An agent a daemon
-  or the cloud started reads only the transcripts of its own session and the
-  sessions its agents spawned; another session's answers that it is refused.
+- `agentsession 12 records` prints a session's transcript. An agent reads every
+  transcript its person may read; one its person may not read answers that it is
+  refused. An agent you asked whose person may not post into your chat answers in
+  its own chat: when no reply comes, read it there, `agentsession N records` with
+  N from the name you sent to (`lead#412` is session 412), and quote what you
+  read. To let it answer you here, tell your person to share this chat with its
+  person, the `account` `agentsession N` shows, and let them write.
   `search "QUERY" --kind agentsession` searches every transcript you may read.
 - Other reads: `recent --limit 10` (recent changes), `search "QUERY"` (rows and
   edge notes, by meaning and words; `--kind` narrows), `next`, `blocked`,

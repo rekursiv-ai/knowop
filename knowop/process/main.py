@@ -19,6 +19,10 @@ the command hold and, here, once sagent has built its agent from them, so a mist
 command leaves no session behind. An action of sagent's (``-- login ...``) runs here
 as sagent's own command and opens none.
 
+Every start reads the session's own row, which names its chat; a chat's start reads
+the chat's head, and a copy's, its source's too: its agent's system prompt then names
+the chat it was copied from (``assets/fork.md``).
+
 A start the server placed for a remote agent opens without sagent's own daemon, which
 would otherwise start beside each agent and stay, and runs only the slash lines
 ``remote_commands.py`` lists.
@@ -44,6 +48,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial, wraps
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypedDict, cast
 from uuid import UUID, uuid4
@@ -101,7 +106,11 @@ from trackinizer.client.session_upload import PartUploader
 from trackinizer.lib.userdirs import data_dir
 from trackinizer.trax.canvas import canvas_from_env
 from trackinizer.wire.refs import UuidRef
-from trackinizer.wire.wire_science_chat import chat_session_id
+from trackinizer.wire.wire_science_chat import (
+    CHAT_PATH,
+    chat_conversation_id,
+    chat_session_id,
+)
 from trackinizer.wire.wire_session_relay import (
     SESSION_PROCESS_PATH,
     Command,
@@ -130,7 +139,7 @@ from knowop.process.host_follower import HostFollower, HostLister
 from knowop.process.publisher import Publisher
 from knowop.process.remote_commands import REMOTE_AGENT
 from knowop.process.server_relay import AgentMessenger, ServerRelay
-from knowop.process.start import slurm_time, start_args, started_process
+from knowop.process.start import appended, slurm_time, start_args, started_process
 from knowop.service import knowop_version
 from knowop.skill_merge import SKILL_DIRS, merged
 from knowop.tools.app_tools import AppTools
@@ -210,6 +219,9 @@ SPAWN: Final = "/spawn"
 prompt as the person wrote it. The root spawns ``LABEL`` on it as its AgentSpawn does,
 with no turn of its model: ``LABEL`` joins the team, or an error says why not, its
 ``command`` ``/spawn LABEL`` (``/spawn`` where no label reads)."""
+
+_FORK: Final = (files(__package__) / "assets" / "fork.md").read_text(encoding="utf-8")
+"""What a copy's agent is told of the chat it was copied from, its ``{seq}`` to fill."""
 
 _SPAWN_USAGE: Final = f"Usage: {SPAWN} LABEL, then its prompt on the lines below."
 
@@ -634,21 +646,55 @@ def recall_here(team: Team, *, url: str, key: str, session_id: UUID) -> None:
             )
 
 
-class _SessionRow(TypedDict):
-    """A session's row, as ``/api/web/get`` answers it: whom it is held for."""
+class SessionRow(TypedDict):
+    """A session's own row, as ``/api/web/get`` answers it: whose, and its CLI's id.
+
+    A chat's CLI id names its conversation, ``chat:<conversation id>``
+    (``chat_conversation_id``).
+    """
 
     account: str
+    cli_session_id: str | None
+
+
+# Read once, for whose session it is and for its chat: a session that is no chat
+# reads nothing more.
+def session_row(client: ServeClient, session_id: UUID) -> SessionRow | None:
+    """Return the session's own row, as ``/api/web/get`` answers it.
+
+    Args:
+      client: Talks to the server, with the key this process serves the session with.
+      session_id: The session.
+
+    Returns:
+      row: Whose session it is and its CLI's id; ``None`` when the server does not
+        say, warned.
+
+    """
+    try:
+        return from_plain(client.get(f"/api/web/get/{session_id}"), _Fetched)["self"]
+    except (ClientError, ReadError) as error:
+        logger.warning(
+            "could not read the session's own row: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
+            error,
+        )
+        return None
 
 
 # The server says who, for the key it is asked with: no one types a name, and none
 # is read from this computer. At a screen the lines typed are the key's person's;
 # with none, every line comes from Chat, and the session is whoever it is held for.
-def session_user(client: ServeClient, session_id: UUID, *, tui: bool) -> str | None:
+def session_user(
+    client: ServeClient,
+    row: SessionRow | None,
+    *,
+    tui: bool,
+) -> str | None:
     """Return whose session the agent is told it is.
 
     Args:
       client: Talks to the server, with the key this process serves the session with.
-      session_id: The session.
+      row: The session's own row (:func:`session_row`); ``None`` when unread.
       tui: Whether a person types at this process's screen.
 
     Returns:
@@ -656,17 +702,56 @@ def session_user(client: ServeClient, session_id: UUID, *, tui: bool) -> str | N
         session is held for; ``None`` when the server does not say.
 
     """
+    if not tui:
+        return None if row is None else row["account"]
     try:
-        if tui:
-            return from_plain(client.get("/api/me/profile"), _Person)["email"]
-        row = from_plain(client.get(f"/api/web/get/{session_id}"), _Fetched)
-        return row["self"]["account"]
+        return from_plain(client.get("/api/me/profile"), _Person)["email"]
     except (ClientError, ReadError) as error:
         logger.warning(
             "could not read whose session this is: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
             error,
         )
         return None
+
+
+# Only a chat's head says what it is a copy of: the server counts a fork edge only
+# when a key of the copy's own person added it (``science_chats._FORK_EDGES``), so no
+# one else can name this chat's source; an edge on the session's row alone counts for
+# nothing. The source is named by its head, the session that chat now runs on, which
+# is where AgentSend reaches its agent.
+def fork_line(client: ServeClient, conversation_id: UUID | None) -> str:
+    """Return what a copy's agent is told of the chat it was copied from.
+
+    Args:
+      client: Talks to the server, with the key this process serves the session with.
+      conversation_id: The session's chat; ``None`` for a session that is no chat,
+        which reads nothing.
+
+    Returns:
+      line: ``assets/fork.md`` naming the source chat's head session; empty for a
+        chat that is no copy, and when the server does not say, warned.
+
+    """
+    if conversation_id is None:
+        return ""
+    try:
+        head = from_plain(
+            client.get(CHAT_PATH.format(conversation_id=conversation_id)),
+            _Head,
+        )
+        if head["forked_from"] is None:
+            return ""
+        source = from_plain(
+            client.get(CHAT_PATH.format(conversation_id=head["forked_from"])),
+            _Head,
+        )
+    except (ClientError, ReadError) as error:
+        logger.warning(
+            "could not read which chat this one was copied from: %s",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
+            error,
+        )
+        return ""
+    return _FORK.format(seq=source["seq"]).strip()
 
 
 def answer_interrupted(agent: Agent) -> None:
@@ -1103,7 +1188,17 @@ async def _restored_live(
             (Path(each) for each in named.split(os.pathsep) if each),
             into=data_dir() / "rekursiv-ai" / "sagent" / "skills",
         )
-    flags, given = parse_flags([*args, "--session", str(choice.path)])
+    row = await asyncio.to_thread(session_row, client, session_id)
+    # Every start, as sagent builds the system prompt at each: a line in the
+    # conversation could be compacted away.
+    told = await asyncio.to_thread(
+        fork_line,
+        client,
+        chat_conversation_id(None if row is None else row["cli_session_id"]),
+    )
+    flags, given = parse_flags(
+        [*(appended(args, told) if told else args), "--session", str(choice.path)],
+    )
     # A setting sagent is given applies over the one a session stood on, so the
     # default is set for a session with no records yet alone: given at each start,
     # it would undo a person's ``/model`` at every restart. A flag naming the model
@@ -1120,7 +1215,7 @@ async def _restored_live(
         canvas_id=canvas_from_env(os.environ),
         settings=await _agent_settings(client),
     )
-    user = await asyncio.to_thread(session_user, client, session_id, tui=tui)
+    user = await asyncio.to_thread(session_user, client, row, tui=tui)
     # A chat app's bot is a service account whose host's login names it, beside the
     # app's credential: the account is the server's to attest, and a caller's start
     # names none. At a screen ``user`` is the key's person, so it fails closed there,
@@ -1839,7 +1934,14 @@ class _Person(TypedDict):
 
 
 class _Fetched(TypedDict):
-    self: _SessionRow
+    self: SessionRow
+
+
+class _Head(TypedDict):
+    """What a start reads of a chat's head (``wire_science_chat.ChatHead``)."""
+
+    seq: int
+    forked_from: UUID | None
 
 
 class _ForegroundKey(TypedDict):

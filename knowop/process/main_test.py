@@ -94,6 +94,7 @@ from trackinizer.wire.wire_process_keys import (
     WEBSOCKET,
     listed_route,
 )
+from trackinizer.wire.wire_science_chat import CHAT_PATH, chat_session_id
 from trackinizer.wire.wire_session_ir import ManifestBody, PartBody, RecordBody
 from trackinizer.wire.wire_session_relay import (
     SESSION_PROCESS_WS_PATH,
@@ -156,9 +157,11 @@ from knowop.process.main import (
     _max_files_per_process,
     _raise_open_files_limit,
     first_done,
+    fork_line,
     main,
     recall_here,
     serve,
+    session_row,
     session_user,
 )
 from knowop.process.publisher import Publisher
@@ -211,6 +214,37 @@ _STATE: Final = StateLine(
     state=AgentState.model_validate({"line": "", "busy": False, "since": _AT}),
 )
 """What an agent says it does once it is built: its first word, and its start's end."""
+
+_CHAT: Final = UUID(int=17)
+"""The session's chat, as its ``cli_session_id`` names it."""
+
+_SOURCE: Final = UUID(int=18)
+"""The chat ``_CHAT`` is a copy of."""
+
+
+def _row(*, cli_session_id: str | None) -> dict[str, PlainTree]:
+    """Return the session's own row, as ``/api/web/get`` answers it."""
+    return {
+        "self": {
+            "kind": "AgentSession",
+            "account": "bea@example.com",
+            "cli_session_id": cli_session_id,
+        },
+        "edges": {},
+    }
+
+
+def _head(chat: UUID, *, seq: int, forked_from: UUID | None) -> PlainTree:
+    """Return a chat's head, as ``GET /api/chats/{conversation_id}`` answers it."""
+    return {
+        "conversation_id": str(chat),
+        "session_id": str(UUID(int=seq)),
+        "seq": seq,
+        "title": "Science chat",
+        "account": "bea@example.com",
+        "live": True,
+        "forked_from": None if forked_from is None else str(forked_from),
+    }
 
 
 @dataclass(slots=True, kw_only=True)
@@ -423,12 +457,17 @@ class _Server(_Client):
     """What the server answers for who the process's key is, or why not."""
 
     session_row: PlainTree | ClientError = field(
-        default_factory=lambda: {
-            "self": {"kind": "AgentSession", "account": "bea@example.com"},
-            "edges": dict[str, PlainTree](),
-        },
+        default_factory=lambda: _row(cli_session_id=None),
     )
     """What the server answers for the session's own row, or why not."""
+
+    heads: dict[UUID, PlainTree | ClientError] = field(
+        default_factory=dict[UUID, "PlainTree | ClientError"],
+    )
+    """What the server answers for each chat's head, by its conversation, or why not."""
+
+    got: list[str] = field(default_factory=list[str])
+    """The path of each read, in order."""
 
     resolved: list[Ref] = field(default_factory=list[Ref])
     """Each reference resolved: a session's number, which only the server knows."""
@@ -488,10 +527,15 @@ class _Server(_Client):
         return {"preferences": {"theme": "light"}}
 
     def get(self, path: str, *, timeout: float | None = None) -> PlainTree:
+        self.got.append(path)
         answers = {
             "/api/me/preferences/agent": (self.settings, 3.0),
             "/api/me/profile": (self.profile, None),
             f"/api/web/get/{_SESSION}": (self.session_row, None),
+            **{
+                CHAT_PATH.format(conversation_id=chat): (head, None)
+                for chat, head in self.heads.items()
+            },
         }
         answer, within = answers[path]
         assert timeout == within
@@ -907,31 +951,116 @@ def test_the_agent_is_told_whose_session_it_is_as_the_server_says(
     tui: bool,
     user: str,
 ) -> None:
-    assert session_user(_Server(version=1), _SESSION, tui=tui) == user
+    server = _Server(version=1)
+    assert session_user(server, session_row(server, _SESSION), tui=tui) == user
 
 
-@pytest.mark.parametrize("tui", [True, False])
-@pytest.mark.parametrize(
+_UNSAID: Final = pytest.mark.parametrize(
     "answer",
     [ClientError("no route"), {"email": 3, "self": {"account": None}}, {}],
     ids=["refused", "not-a-name", "says-nothing"],
 )
-def test_a_server_that_does_not_say_whose_session_it_is_leaves_the_agent_untold(
-    caplog: pytest.LogCaptureFixture,
-    *,
-    tui: bool,
-    answer: PlainTree | ClientError,
-) -> None:
-    server = _Server(version=1, profile=answer, session_row=answer)
-    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
-        assert session_user(server, _SESSION, tui=tui) is None
-    # The warning carries why: what the server refused, or what it sent instead.
+"""What a server that does not say answers: a refusal, a wrong shape, nothing."""
+
+
+def _warned_why(caplog: pytest.LogCaptureFixture) -> object:
+    """Return why the one warning logged says it was logged."""
     (warned,) = caplog.records
     assert warned.levelno == logging.WARNING
     assert isinstance(warned.args, tuple)
     (why,) = warned.args
+    return why
+
+
+@_UNSAID
+def test_a_server_that_does_not_say_whose_session_it_is_leaves_the_agent_untold(
+    caplog: pytest.LogCaptureFixture,
+    answer: PlainTree | ClientError,
+) -> None:
+    server = _Server(version=1, profile=answer)
+    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
+        assert session_user(server, session_row(server, _SESSION), tui=True) is None
+    # The warning carries why: what the server refused, or what it sent instead.
+    why = _warned_why(caplog)
     assert isinstance(why, ClientError | ReadError)
     assert isinstance(answer, ClientError) is (why is answer)
+
+
+@_UNSAID
+def test_a_session_row_the_server_does_not_say_is_none_and_warned(
+    caplog: pytest.LogCaptureFixture,
+    answer: PlainTree | ClientError,
+) -> None:
+    """With no screen the agent is then told no one, without a second warning."""
+    server = _Server(version=1, session_row=answer)
+    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
+        row = session_row(server, _SESSION)
+        assert row is None
+        assert session_user(server, row, tui=False) is None
+    why = _warned_why(caplog)
+    assert isinstance(why, ClientError | ReadError)
+    assert isinstance(answer, ClientError) is (why is answer)
+    assert server.got == [f"/api/web/get/{_SESSION}"]
+
+
+def test_a_copys_agent_is_told_its_source_chats_head_session() -> None:
+    server = _Server(version=1)
+    server.heads[_CHAT] = _head(_CHAT, seq=7, forked_from=_SOURCE)
+    server.heads[_SOURCE] = _head(_SOURCE, seq=412, forked_from=None)
+
+    line = fork_line(server, _CHAT)
+
+    assert line.startswith("This chat is a copy of AgentSession#412:")
+    assert "`Agent#412`" in line
+    assert "{" not in line
+    assert line == line.strip()
+    assert server.got == [
+        CHAT_PATH.format(conversation_id=_CHAT),
+        CHAT_PATH.format(conversation_id=_SOURCE),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("chat", "read"),
+    [(_CHAT, [CHAT_PATH.format(conversation_id=_CHAT)]), (None, [])],
+    ids=["a-chat-no-copy-reads-its-own-head", "no-chat-reads-nothing"],
+)
+def test_a_session_that_is_no_copy_is_told_nothing(
+    chat: UUID | None,
+    read: list[str],
+) -> None:
+    server = _Server(version=1)
+    server.heads[_CHAT] = _head(_CHAT, seq=7, forked_from=None)
+
+    assert fork_line(server, chat) == ""
+    assert server.got == read
+
+
+@pytest.mark.parametrize(
+    ("own", "source"),
+    [
+        (ClientError("GET -> 403", status_code=403), None),
+        ({"seq": "seven", "forked_from": str(_SOURCE)}, None),
+        (None, ClientError("GET -> 410", status_code=410)),
+        (None, {"forked_from": None}),
+    ],
+    ids=["own-refused", "own-misshapen", "source-refused", "source-misshapen"],
+)
+def test_a_server_that_does_not_say_a_copys_source_leaves_its_agent_untold(
+    caplog: pytest.LogCaptureFixture,
+    own: PlainTree | ClientError,
+    source: PlainTree | ClientError,
+) -> None:
+    server = _Server(version=1)
+    server.heads[_CHAT] = own or _head(_CHAT, seq=7, forked_from=_SOURCE)
+    server.heads[_SOURCE] = source or _head(_SOURCE, seq=412, forked_from=None)
+
+    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
+        assert fork_line(server, _CHAT) == ""
+    why = _warned_why(caplog)
+    assert isinstance(why, ClientError | ReadError)
+    refused = own if isinstance(own, ClientError) else source
+    assert isinstance(refused, ClientError) is (why is refused)
 
 
 @pytest.mark.asyncio
@@ -941,6 +1070,145 @@ async def test_a_run_tells_its_agent_whose_session_it_is(opened: _Opened) -> Non
         _ = await _exited(task)
 
     assert opened.users == ["bea@example.com"]
+
+
+def _copy_of_412() -> _Server:
+    """Return a server whose session is a chat copied from AgentSession#412's."""
+    server = _Server(version=1, session_row=_row(cli_session_id=chat_session_id(_CHAT)))
+    server.heads[_CHAT] = _head(_CHAT, seq=7, forked_from=_SOURCE)
+    server.heads[_SOURCE] = _head(_SOURCE, seq=412, forked_from=None)
+    return server
+
+
+async def _idle_screen(agent: Agent, **kwargs: object) -> None:
+    """Stand in for sagent's screen, which a person at it has not quit."""
+    del agent, kwargs
+    _ = await asyncio.Event().wait()
+
+
+async def _served_once(
+    server: _Server,
+    *,
+    args: Sequence[str],
+    tui: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serve the session until its socket closes, at a screen with ``tui``."""
+    monkeypatch.setattr(main_module, "run", _idle_screen)
+    async with (
+        _relayed() as relay,
+        _serving(relay, args=args, tui=tui, server=server) as (task, _),
+    ):
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+
+def _chats_read(server: _Server) -> list[str]:
+    """Return each chat head the process read, in order."""
+    return [path for path in server.got if path.startswith("/api/chats/")]
+
+
+_STARTS: Final = pytest.mark.parametrize(
+    "tui",
+    [False, True],
+    ids=["daemon-start", "at-a-terminal"],
+)
+"""Every start: the app's remote agent service's and a person's own host's are the
+daemon's, with no screen; a ``knowop run`` at a terminal has one."""
+
+_OWN_PROMPT: Final = pytest.mark.parametrize(
+    ("args", "after"),
+    [((), ""), (("--append-system-prompt", "Lead it."), "\n\nLead it.")],
+    ids=["no-prompt-of-its-own", "ahead-of-its-own"],
+)
+"""A start that appends no system prompt of its own, and one that does."""
+
+
+@pytest.mark.asyncio
+@_STARTS
+@_OWN_PROMPT
+async def test_a_copys_start_tells_its_agent_the_source_once_in_its_system_prompt(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tui: bool,
+    args: tuple[str, ...],
+    after: str,
+) -> None:
+    server = _copy_of_412()
+
+    await _served_once(server, args=args, tui=tui, monkeypatch=monkeypatch)
+
+    (flags,) = opened.flags
+    told = fork_line(_copy_of_412(), _CHAT)
+    assert told
+    assert flags.append_system_prompt == f"{told}{after}"
+    assert flags.append_system_prompt.count("AgentSession#412") == 1
+    assert _chats_read(server) == [
+        CHAT_PATH.format(conversation_id=_CHAT),
+        CHAT_PATH.format(conversation_id=_SOURCE),
+    ]
+
+
+@pytest.mark.asyncio
+@_STARTS
+@_OWN_PROMPT
+@pytest.mark.parametrize(
+    ("cli_session_id", "read"),
+    [
+        (chat_session_id(_CHAT), [CHAT_PATH.format(conversation_id=_CHAT)]),
+        (None, []),
+        ("T1/C2/1.2", []),
+    ],
+    ids=["a-chat-no-copy", "no-cli-session-id", "a-slack-thread"],
+)
+async def test_a_start_that_is_no_copy_appends_nothing_and_no_chat_reads_a_head(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tui: bool,
+    args: tuple[str, ...],
+    after: str,
+    cli_session_id: str | None,
+    read: list[str],
+) -> None:
+    """Each start reads the session's own row once.
+
+    With no screen, as before, it also says whose session it is; at a screen it is
+    read for the chat alone.
+    """
+    server = _Server(version=1, session_row=_row(cli_session_id=cli_session_id))
+    server.heads[_CHAT] = _head(_CHAT, seq=7, forked_from=None)
+
+    await _served_once(server, args=args, tui=tui, monkeypatch=monkeypatch)
+
+    (flags,) = opened.flags
+    assert flags.append_system_prompt == after.removeprefix("\n\n")
+    assert _chats_read(server) == read
+    assert server.got.count(f"/api/web/get/{_SESSION}") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_copys_start_whose_head_is_refused_starts_untold_and_warns(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    server = _copy_of_412()
+    refused = ClientError("GET -> 403", status_code=403)
+    server.heads[_CHAT] = refused
+
+    with caplog.at_level(logging.WARNING, logger=main_module.__name__):
+        await _served_once(
+            server,
+            args=("--append-system-prompt", "Lead it."),
+            tui=False,
+            monkeypatch=monkeypatch,
+        )
+
+    (flags,) = opened.flags
+    assert flags.append_system_prompt == "Lead it."
+    assert (refused,) in [r.args for r in caplog.records]
 
 
 @pytest.mark.asyncio
@@ -2646,11 +2914,7 @@ async def test_an_agent_a_restore_could_not_bring_back_is_told_to_chat(
             for idx, r in enumerate(normalize(io.StringIO(lines)))
         ],
         # No session below it holds the agent's journal.
-        session_row={
-            "self": {"kind": "AgentSession", "account": "bea@example.com"},
-            "edges": {},
-            "backlinks": {"produced_by": []},
-        },
+        session_row={**_row(cli_session_id=None), "backlinks": {"produced_by": []}},
     )
 
     async with _relayed() as relay, _serving(relay, server=server) as (task, _):
@@ -5620,6 +5884,10 @@ def test_each_call_a_process_makes_is_a_route_its_key_reaches() -> None:
     additional: list[Callable[[Client], object]] = [
         lambda c: c.get("/api/addons/knowhost/hosts"),
         lambda c: c.get(f"/api/inquiries/{session_id}"),
+        # The session's own row: whose it is, and its chat (``session_row``).
+        lambda c: c.get(f"/api/web/get/{session_id}"),
+        # Its chat's head, and a copy's source's (``fork_line``).
+        lambda c: c.get(CHAT_PATH.format(conversation_id=session_id)),
         lambda c: c.get("/api/addons/knowspend/limits"),
         lambda c: c.get("/api/addons/knowspend/campaigns?ref=campaign%2FIssue%237"),
         lambda c: c.get("/api/addons/knowspend/today"),
@@ -5732,6 +6000,8 @@ _BEA: Final = "bea@example.com"
         ([], False, "Bea@Example.com", _BEA, [APP_SEND_TOOL, APP_READ_TOOL]),
         ([], False, "bot@service.invalid", _BEA, []),
         ([], False, None, _BEA, []),
+        # Any word an unset name could default to names no one.
+        ([], False, None, "xxxx", []),
         ([], False, "", "", []),
         ([], False, None, None, []),
         ([], False, "bea@example.com", None, []),
@@ -5743,6 +6013,7 @@ _BEA: Final = "bea@example.com"
         "named in another case, as the server ignores case",
         "another account",
         "none named",
+        "none named, an account of any name",
         "named empty, an account empty too",
         "the session's row not read",
         "named, the session's row not read",
@@ -5775,7 +6046,13 @@ async def test_a_live_run_gives_the_app_tools_to_the_account_its_host_names(
     server.session_row = (
         ClientError("no route")
         if account is None
-        else {"self": {"kind": "AgentSession", "account": account}}
+        else {
+            "self": {
+                "kind": "AgentSession",
+                "account": account,
+                "cli_session_id": None,
+            },
+        }
     )
     opened.replies = [reply("done")]
     async with (

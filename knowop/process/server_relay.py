@@ -20,8 +20,10 @@ A send never waits on the server: it is posted after the turn's tool call return
 at a time in the order sent, each under its own id as its ``Idempotency-Key``. A send
 the server refuses, or that reaches no one, is told to its sender as a note of its
 team's (``Team.refuse``), as sagent's own links tell one: never as a message from the
-agent it was for, which never saw it. A send still waiting as the process ends is
-posted within ``flush_sec``, or told as not sent.
+agent it was for, which never saw it. A reply refused because its sender may not
+post into the asker's chat says where the asker reads it instead (:func:`_refusal`).
+A send still waiting as the process ends is posted within ``flush_sec``, or told as
+not sent.
 
 Typical usage example:
 
@@ -44,6 +46,7 @@ import logging
 from sagent.agent.team import MessageKind
 from sagent.types import AsyncResource
 from trackinizer.client.errors import ClientError
+from trackinizer.wire.wire_science_chat import CHAT_NOT_SHARED
 from trackinizer.wire.wire_sessions import SessionAgent
 
 
@@ -221,9 +224,12 @@ class ServerRelay(AsyncResource):
                 booked=note.kind,
                 key=note.id,
             )
+        except ClientError as error:
+            self._refused(note, _refusal(note, error, root=self._root))
+            return
         # A pydantic validation error, as of a target that names no session, is a
         # ``ValueError``.
-        except (ClientError, ValueError) as error:
+        except ValueError as error:
             self._refused(note, str(error))
             return
         if not delivered:
@@ -253,6 +259,39 @@ def _numbered(recipient: str) -> SessionAgent:
             "lead#412, as its messages are signed",
         )
     return agent
+
+
+# A refused reply is told where an answer can be given: its asker's message was posted
+# into this chat, which needs write here, so its person reads this chat, and so does it,
+# as its key reads what its person reads. The root writes this chat; a child writes its
+# own spawned session, which the asker, knowing only this session's number, does not
+# read, so a child gives its answer to the root. The server's words are said to a
+# person and say nothing of where the asker reads, so they are replaced. Said "if", as
+# the team also replies for an agent that failed or was halted, with nothing to answer;
+# such an agent is told and cannot act on it, which leaves the asker as unanswered as
+# before. A child's AgentSend to the root is booked as an ask, so the root owes the
+# child a reply, as for any message a child sends it. A refusal holds only until the
+# asker's person shares their chat and lets this one's write, which no one here is told
+# of, so the next answer is still sent first.
+def _refusal(note: _Note, error: ClientError, *, root: str) -> str:
+    """Say why the server refused ``note``, sent by an agent of ``root``'s team."""
+    if error.code != CHAT_NOT_SHARED or note.kind != "reply":
+        return str(error)
+    asker = note.recipient
+    refused = f"this chat may not post into {asker}'s ({CHAT_NOT_SHARED})"
+    again = (
+        f". Still send your next answer to {asker} first: its person may let yours "
+        "write there by then"
+    )
+    if note.sender == root:
+        return (
+            f"{refused}; if you have an answer for it, give it in this chat instead: "
+            f"{asker} may read it here, as its person may post into this chat{again}"
+        )
+    return (
+        f"{refused}; if you have an answer for it, give it to {root} to leave in this "
+        f"chat instead: {asker} reads this chat, not your own session{again}"
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
