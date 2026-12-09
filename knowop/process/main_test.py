@@ -352,8 +352,9 @@ class _Relay:
         author: str = "ada@x.y",
         recipient: str = "",
         booked: MessageKind | None = None,
+        sent: UUID | None = None,
     ) -> UUID:
-        sent = uuid4()
+        sent = sent or uuid4()
         assert self.live is not None
         await self.live.send(
             Input(
@@ -2324,6 +2325,81 @@ async def test_a_line_from_chat_is_the_authors_and_the_agent_answers_it(
     assert _received(records) == [str(sent)]
     assert _ended(records) == [(str(sent), "answered")]
     assert stored == [{"input": str(sent), "outcome": "answered"}]
+
+
+@pytest.mark.asyncio
+async def test_a_line_sent_again_under_its_id_is_taken_once(opened: _Opened) -> None:
+    """Chat's "Send again" goes under the line's own id: a line that arrived runs once."""
+    opened.replies = [reply("hello"), reply("next")]
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        first = await relay.send("UserMessage", _line("hi"))
+        await _completed(relay, 1)
+        _ = await relay.send("UserMessage", _line("hi"), sent=first)
+        later = await relay.send("UserMessage", _line("next"))
+        await _completed(relay, 2)
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert _received(_journaled(opened.flags[0].session)) == [str(first), str(later)]
+
+
+@pytest.mark.asyncio
+async def test_a_line_a_past_process_received_is_not_taken_again(
+    opened: _Opened,
+) -> None:
+    """Its receipt is read back from the journal, so a restart forgets no id."""
+    taken = uuid4()
+    opened.history = [
+        UncategorizedRecord(kind="message_received", payload={"input": str(taken)}),
+        UncategorizedRecord(
+            kind="message_ended",
+            payload={"input": str(taken), "outcome": "answered"},
+        ),
+    ]
+    opened.replies = [reply("next")]
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        _ = await relay.send("UserMessage", _line("hi"), sent=taken)
+        later = await relay.send("UserMessage", _line("next"))
+        await _completed(relay, 1)
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert _received(_journaled(opened.flags[0].session)) == [str(taken), str(later)]
+
+
+@pytest.mark.asyncio
+async def test_another_session_s_message_sent_again_under_its_id_arrives_once(
+    opened: _Opened,
+) -> None:
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        _ = await relay.seen(_is("settings"))
+        assert opened.agent is not None
+        arrived = asyncio.Queue[AgentMessage]()
+        push = opened.agent.runtime.push
+
+        def held(message: RuntimeEvent) -> None:
+            if isinstance(message, AgentMessage):
+                arrived.put_nowait(message)
+            else:
+                push(message)
+
+        opened.monkeypatch.setattr(opened.agent.runtime, "push", held)
+        asked = uuid4()
+        for each, text in ((asked, "first"), (asked, "again"), (uuid4(), "next")):
+            _ = await relay.send(
+                "UserMessage",
+                _line(text),
+                author="lead#412",
+                booked="ask",
+                sent=each,
+            )
+        taken = [(await asyncio.wait_for(arrived.get(), 5)).content for _ in range(2)]
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert taken == ["first", "next"]
 
 
 async def _completed(relay: _Relay, responses: int) -> None:

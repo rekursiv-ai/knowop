@@ -861,6 +861,9 @@ class Receipts:
     broken: asyncio.Future[Ended] = field(default_factory=asyncio.Future[Ended])
     """Resolved, saying why, once the journal refuses a record."""
 
+    known: set[str] = field(default_factory=set[str])
+    """Each input already handed down to this session, by its id, so none runs twice."""
+
     def receive(self, sent: str) -> None:
         """Journal the input ``sent`` as received; it is open until it ends."""
         self.open[sent] = None
@@ -904,12 +907,12 @@ class Receipts:
                 loop = asyncio.get_running_loop()
                 _ = await asyncio.wait(waited, timeout=max(by - loop.time(), 0))
         finally:
-            _ = self._journal(
-                *(
-                    _record("message_ended", {"input": sent, "outcome": _settled(at)})
-                    for sent, at in settling.items()
-                ),
-            )
+            _ = self._journal(*_ends(settling))
+
+    def end_left_open(self) -> None:
+        """End every open line as it stands, in one write: no runtime holds any yet."""
+        settling, self.open = self.open, dict[str, _Open]()
+        _ = self._journal(*_ends(settling))
 
     # The save writes what the runtime added first, as sagent's own turn-stop note
     # waits for it, and asks for the upload, which reads the journal once its task
@@ -979,12 +982,15 @@ def _answer(said: str | Picture) -> str | _Answer:
 # A line with no receipt, as one before receipts, is no evidence it went unanswered.
 # Run on a worker thread, as the publisher reads the journal: a long one is read from
 # its file, once.
-def _read_back(records: Iterable[SessionRecord]) -> tuple[UUID | None, list[str]]:
-    """Return the canvas the newest line of ``records`` named, and the lines unended."""
+def _read_back(
+    records: Iterable[SessionRecord],
+) -> tuple[UUID | None, list[str], set[str]]:
+    """Return the canvas the newest line named, the lines unended, and each received."""
     told: UUID | None = (
         None  # pragma: no mutate[truthiness] -- Its one reader reads only its truth.
     )
     received: dict[str, None] = {}
+    known = set[str]()
     for record in records:
         if isinstance(record, AgentMessage):
             told = told_canvas(record) or told
@@ -992,12 +998,14 @@ def _read_back(records: Iterable[SessionRecord]) -> tuple[UUID | None, list[str]
             isinstance(record, UncategorizedRecord)
             and record.kind == "message_received"
         ):
-            received[from_plain(record.payload["input"], str)] = (
+            sent = from_plain(record.payload["input"], str)
+            received[sent] = (
                 None  # pragma: no mutate[truthiness] -- An ordered set: values unread.
             )
+            known.add(sent)
         elif isinstance(record, UncategorizedRecord) and record.kind == "message_ended":
             _ = received.pop(from_plain(record.payload["input"], str), None)
-    return told, list(received)
+    return told, list(received), known
 
 
 # An agent holds its team's sockets, journals and tools' pipes, and launchd starts every
@@ -1374,13 +1382,16 @@ async def _live(
     # The agent runs from ``opened`` on, so nothing is awaited before the publisher
     # listens: what the agent says meanwhile, its first idle among it, would reach no
     # viewer. The journal is read then, off the loop, and before any line is delivered.
-    told, unended = await asyncio.to_thread(_read_back, o.agent.session.history())
+    told, unended, known = await asyncio.to_thread(
+        _read_back,
+        o.agent.session.history(),
+    )
     canvas.canvas_id = told or canvas.canvas_id
     # The process that received these died before it ended them. The save that writes
     # their ends also asks for the upload of any end it journaled and never uploaded,
     # which would else wait for the next line. Nothing runs them: nothing is waited.
-    receipts = Receipts(root=o.agent, open=dict.fromkeys(unended))
-    await receipts.settle(quiesce=(), by=0)
+    receipts = Receipts(root=o.agent, open=dict.fromkeys(unended), known=known)
+    receipts.end_left_open()
     # Chat is the user an agent's send to ``user`` reaches. At a terminal the screen
     # takes it over as it builds (``Views``), and prints it there.
     o.team.to_user = publisher.to_user
@@ -1635,6 +1646,13 @@ async def _delivered(
 ) -> None:
     """Halt at each halt and hand each agent's message on as it comes; queue the rest."""
     async for sent in inputs:
+        # Chat sends a line again under its own id when its first send got no answer,
+        # and the server passes every input on, so an id handed down before is dropped
+        # here. A line's id outlives this process in its journaled receipt; a halt's, a
+        # slash line's and another session's message's are kept only while it runs.
+        if str(sent.id) in receipts.known:
+            continue
+        receipts.known.add(str(sent.id))
         try:
             message = input_message(sent)
         except ValueError as error:
@@ -1732,6 +1750,14 @@ def _settled(at: _Open) -> _Ending:
     if at is not None and at.done():
         return _ending(at.result())
     return "stopped"
+
+
+def _ends(settling: Mapping[str, _Open]) -> tuple[UncategorizedRecord, ...]:
+    """Return the ``message_ended`` record of each line of ``settling``, as it stands."""
+    return tuple(
+        _record("message_ended", {"input": sent, "outcome": _settled(at)})
+        for sent, at in settling.items()
+    )
 
 
 def _record(kind: str, payload: Mapping[str, PlainTree]) -> UncategorizedRecord:
