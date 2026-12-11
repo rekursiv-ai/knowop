@@ -4688,11 +4688,6 @@ def _attached(state: str = "attached", *, process: UUID = _PROCESS) -> AgentProc
     )
 
 
-def _serving_opened() -> Opened:
-    """Return a stream's first frame on a session whose agent ``_attached`` serves, up."""
-    return Opened(process=_attached(), state=_STATE.state)
-
-
 @dataclass(slots=True, kw_only=True)
 class _Served:
     """``serve``, recording how ``main`` called it."""
@@ -4815,7 +4810,7 @@ def test_a_named_run_places_its_chat_by_that_name(
     git: dict[str, str] | None,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
     server.canvases = [{"name": "Paper review"}, {"name": "paper review 2"}]
 
     assert main([*argv, "--name", " paper review "], profile=_PROFILE) == 0
@@ -4859,7 +4854,7 @@ def test_a_named_run_on_a_host_whose_chat_cannot_be_placed_exits_1_as_its_agent_
     """Placed once its agent is up: the agent runs on, unnamed."""
     server.place_refused = True
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert main([*argv, "--name", "paper review"], profile=_PROFILE) == 1
 
@@ -4879,7 +4874,7 @@ def test_a_continued_session_on_a_host_is_placed_before_its_start_failed_or_not(
     chat's tab, which a person may have closed, opens first; a failure shows in it.
     """
     server.answer = _attached("detached")
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
     placed_when: list[int] = []
     start = _Server.start_process
 
@@ -4920,7 +4915,7 @@ def test_an_unnamed_run_on_a_host_that_cannot_be_placed_starts_unplaced(
 ) -> None:
     server.place_refused = True
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert main(["--on", "vm"], profile=_PROFILE) == 0
 
@@ -5058,7 +5053,7 @@ def test_a_run_with_no_screen_starts_through_this_computers_daemon(
     monkeypatch.setattr(stdin, "isatty", lambda: isatty)
     monkeypatch.setattr("sys.stdin", stdin)
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert main([*argv, "--", "--model", "opus"], profile=_PROFILE) == 0
 
@@ -5079,7 +5074,7 @@ def test_a_run_with_no_screen_starts_in_the_folder_cwd_names(
     tmp_path: Path,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
     checked: list[Path] = []
 
     def checkout(cwd: Path) -> None:
@@ -5099,7 +5094,7 @@ def test_a_session_named_with_no_screen_continues_through_this_computers_daemon(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert main(["--session", str(_SESSION), "--headless"], profile=_PROFILE) == 0
 
@@ -5611,7 +5606,7 @@ def test_ctrl_c_or_sigterm_exits_130(
 @pytest.mark.parametrize(
     "case",
     [
-        (_attached(), [_serving_opened()], ""),
+        (_attached(), [Opened(process=_attached(), state=_STATE.state)], ""),
         (
             _attached("starting"),
             [
@@ -5701,7 +5696,7 @@ def test_on_with_no_name_starts_it_where_the_server_runs_agents(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert main(["--on"], profile=_PROFILE) == 0
     assert server.started == [ProcessSpec()]
@@ -5772,7 +5767,7 @@ def test_the_servers_agents_take_a_time_limit_and_a_campaign_leads_flags(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert (
         main(
@@ -5790,7 +5785,7 @@ def test_on_hands_the_time_limit_to_the_process_it_starts_as_its_own_flag(
     server: _Server,
 ) -> None:
     server.answer = _attached()
-    server.frames = [_serving_opened()]
+    server.frames = [Opened(process=_attached(), state=_STATE.state)]
 
     assert (
         main(["--on", "vm", "--time", "90", "--", "--model", "opus"], profile=_PROFILE)
