@@ -80,7 +80,7 @@ from sagent.journal.types import (
     pairings,
 )
 from sagent.model.exceptions import UnknownProviderError
-from sagent.providers.catalog import ModelCatalog, cache_key, listings
+from sagent.providers.catalog import ModelCatalog, cache_key, listings, successor
 from sagent.runtime import types
 from sagent.runtime.types import SessionCompacted
 from sagent.tools.agent_spawn import AgentSpawn
@@ -191,22 +191,28 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KNOWOP_EFFORT",
+    "KNOWOP_MODEL",
     "Receipts",
     "ServeClient",
     "agent_tools",
     "delivering",
-    "effort_default",
     "first_done",
     "main",
+    "model_default",
     "serve",
 ]
 
 
+KNOWOP_MODEL: Final = "astra+medthink"
+"""The model every agent knowop starts runs on, where its provider serves it, until its
+session picks another (Dan, 2026-12-14: "update knowop to use astra 6.3 med by
+default"): its family's newest, as sagent's roles name a family, so it cannot go
+stale. One value, which a person's stored preference is to replace."""
+
 KNOWOP_EFFORT: Final[ThinkingEffort] = "high"
-"""The thinking effort every agent knowop starts runs at, where its model offers it,
-until its session picks another (Dan, 2026-11-14: "For KnowOp, let's set a default of
-high for everything for now"); the model stays sagent's default. One value, which a
-person's stored preference is to replace."""
+"""The thinking effort an agent knowop starts runs at where its provider serves no
+:data:`KNOWOP_MODEL`, on sagent's default model, where that offers it (Dan,
+2026-11-14: "For KnowOp, let's set a default of high for everything for now")."""
 
 _GIVE_UP_SEC: Final = 600.0
 """How long a headless process runs without its socket before it ends itself."""
@@ -786,27 +792,43 @@ def answer_interrupted(agent: Agent) -> None:
     agent.runtime.publish(types.SessionSaveDue())
 
 
-def effort_default(agent: Agent, effort: ThinkingEffort = KNOWOP_EFFORT) -> None:
-    """Set a new session's agent to ``effort`` where its model offers it.
+async def model_default(
+    agent: Agent,
+    *,
+    model: str = KNOWOP_MODEL,
+    effort: ThinkingEffort = KNOWOP_EFFORT,
+) -> None:
+    """Set a new session's agent to ``model`` where its provider serves it.
 
-    A model that offers no such effort keeps its own default, so a start never fails
-    for it. The model stands with its settings at once, so the session's next process
-    recalls it, as it recalls a person's ``/model``.
+    Its provider is the one sagent started it on, so the default never moves a session
+    to a provider its host has not signed in to. A provider that serves no ``model``
+    leaves sagent's, at ``effort`` where that offers it; one that offers no such effort
+    keeps its own default, so a start never fails for either. The model stands with its
+    settings at once, so the session's next process recalls it, as it recalls a
+    person's ``/model``.
 
     Args:
       agent: The session's root agent, opened, before its first turn.
-      effort: The effort; knowop's own default unless something more specific says.
+      model: The model line; knowop's own default unless something more specific says.
+      effort: The effort on sagent's model where the provider serves no ``model``.
 
     """
-    model = agent.model
-    if effort in model.capability.values("thinking_effort"):
-        model.settings = model.capability.with_choices(
-            model.settings,
-            {"thinking_effort": effort},
+    current = agent.model
+    try:
+        agent.model = await successor(
+            current.provider.__getitem__,
+            model,
+            current=current,
         )
-        # The open stood the model as it was; left to the first turn's save, a
-        # process killed before that turn leaves its next process the catalog's.
-        agent.runtime.publish(types.SessionSaveDue())
+    except ValueError:
+        if effort in current.capability.values("thinking_effort"):
+            current.settings = current.capability.with_choices(
+                current.settings,
+                {"thinking_effort": effort},
+            )
+    # The open stood the model as it was; left to the first turn's save, a process
+    # killed before that turn leaves its next process the catalog's.
+    agent.runtime.publish(types.SessionSaveDue())
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1252,7 +1274,7 @@ async def _restored_live(
         ),
     ) as o:
         if fresh:
-            effort_default(o.agent)
+            await model_default(o.agent)
         return await _live(
             o,
             socket=socket,

@@ -2993,8 +2993,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.9.dev56+g758dfc610"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#758dfc610208655f929496219ed8bd908e537bee" }
+version = "0.2.9.dev58+g776dd0412"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#776dd041243dea26a0a72787307dbd109b7d3c34" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },
@@ -3324,8 +3324,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.18.dev35+ga2e14b777"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#a2e14b777b274b1e11790f204b61dffb2a4e91fd" }
+version = "0.1.18.dev36+g2600287f7"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#2600287f7d4037136d00165d76b41992b8d8b316" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3672,8 +3672,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.23.dev15+g7b4318185"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#7b43181856934d17f11171fe4763ffb2cf84323a" }
+version = "0.1.23.dev18+gf7e5a80bd"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#f7e5a80bd67f26fd594e8f710a059348a770d231" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },
