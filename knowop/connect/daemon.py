@@ -13,8 +13,8 @@ and the next connect joins again. A credential saved by an earlier connect that 
 server refuses before any heartbeat lands, revoked or unknown (401: the host was
 deleted since), is deleted the same way, and the connect joins again at once, as a
 first one does: with the account's login, or the token on stdin. It joins again
-once, never in a loop. Lost contact never stops it: a refused connection or a server
-error is retried, sooner at first. Its first heartbeat takes the host from any daemon
+once, never in a loop. Lost contact never stops it: a refused connection, a server
+error or a proxy's 4xx is retried, sooner at first. Its first heartbeat takes the host from any daemon
 still holding it, so a restart starts serving at once; the daemon it replaced stops at
 its next heartbeat. Ctrl-C releases the host, which then reads offline at once.
 When a heartbeat's answer says ``daemon_outdated``, one line says how to upgrade, and
@@ -389,7 +389,13 @@ def _daemon(
 # 409 means a newer daemon took the host, and this one stops rather than fight it for
 # the host. With ``rejoin``, a take refused with 410 or 401 means the saved
 # credential is stale, which ``connect`` replaces; once serving, a 401 is an answer a
-# retry cannot change, as for any credential.
+# retry cannot change, as for any credential. 410, 401 and a 409 coded
+# ``another_daemon_connected`` end the daemon whoever sent them; every other 4xx is
+# retried as lost contact is. Cloudflare answered an uncoded 409 for a DNS failure on
+# 2026-12-10, and a service host that ended on it was never restarted. The route's
+# other 4xx, a 404 for another host's credential and a 422 for a body it outgrew, are
+# retried too: no saved credential meets the first, and neither tells its sender apart
+# from a proxy's.
 def _heartbeat(
     client: DaemonClient,
     *,
@@ -425,6 +431,8 @@ def _heartbeat(
             if err.code == "another_daemon_connected":
                 echo(f"taken over: host {name} is served by a newer connect")
                 return "taken over"
+            if err.status_code == 401:
+                raise
             failures += 1
             sleep(_retry_delay(err, failures=failures))
             continue
@@ -480,13 +488,10 @@ def _serve(
             serving.callback(served.stop)
 
 
-# A transport failure carries no status. Anything in the 4xx range is an answer a
-# retry cannot change. The exponent is capped: a daemon offline for hours counts past a
-# thousand failures, and 2.0 ** 1024 raises OverflowError.
+# The exponent is capped: a daemon offline for hours counts past a thousand failures,
+# and 2.0 ** 1024 raises OverflowError.
 def _retry_delay(err: ClientError, *, failures: int) -> float:
-    """Return how long to wait before the next try, or re-raise ``err``."""
-    if err.status_code is not None and 400 <= err.status_code < 500:
-        raise err
+    """Say ``err``, and return how long to wait before the next try."""
     echo(f"knowop: retrying after failure {failures}: {err}", err=True)
     cap = 4  # pragma: no mutate -- any cap past log2(HEARTBEAT_SEC) waits the same.
     return min(2.0 ** min(failures, cap), float(HEARTBEAT_SEC))

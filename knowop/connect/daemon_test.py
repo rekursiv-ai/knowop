@@ -526,10 +526,9 @@ def test_hours_offline_never_overflow_the_backoff() -> None:
 
 # A 401 before any heartbeat landed is a saved credential the server forgot, which
 # the connect replaces (see the tests of joining again); once serving, it ends the daemon.
-@pytest.mark.parametrize("status", [400, 401, 404, 422, 499])
-def test_an_answer_a_retry_cannot_change_ends_the_daemon(status: int) -> None:
+def test_a_credential_the_server_stops_knowing_ends_the_daemon() -> None:
     _save()
-    fake = _FakeServer(beats=[None, ClientError(f"-> {status}", status_code=status)])
+    fake = _FakeServer(beats=[None, _UNKNOWN])
 
     with pytest.raises(ClientError) as err:
         connect(
@@ -540,8 +539,35 @@ def test_an_answer_a_retry_cannot_change_ends_the_daemon(status: int) -> None:
             sleep=lambda _: None,
         )
 
-    assert err.value.status_code == status
+    assert err.value is _UNKNOWN
     assert _held() == _CREDENTIAL
+
+
+# 409 uncoded is what Cloudflare answered for a DNS failure on 2026-12-10, which ended a
+# service host's daemon for good: a service exits 0 on it, and is not restarted.
+@pytest.mark.parametrize("status", [400, 403, 404, 408, 409, 422, 429, 499])
+def test_a_4xx_the_heartbeat_route_never_refuses_with_is_retried(
+    status: int,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _save()
+    stray = ClientError(f"-> {status}", status_code=status)
+    fake = _FakeServer(beats=[None, stray, None, _TAKEN])
+    delays: list[float] = []
+
+    connect(
+        "box-1",
+        server=_SERVER,
+        credential_client=fake,
+        read_token=_no_token,
+        sleep=delays.append,
+    )
+
+    assert delays == [HEARTBEAT_SEC, 2.0, HEARTBEAT_SEC]
+    assert [call[5] for call in fake.calls] == ["take", "keep", "keep", "keep"]
+    assert _held() == _CREDENTIAL
+    # The log names what was retried: the operator reads whose answer it was.
+    assert str(stray) in capsys.readouterr().err
 
 
 def test_an_empty_stdin_never_joins() -> None:
@@ -1174,7 +1200,7 @@ def test_a_tool_server_that_will_not_start_stops_the_terminals_already_running()
 
 def test_terminals_stop_when_the_daemon_ends_on_an_error_too() -> None:
     _save()
-    fake = _FakeServer(beats=[None, ClientError("-> 403", status_code=403)])
+    fake = _FakeServer(beats=[None, _UNKNOWN])
 
     with pytest.raises(ClientError):
         connect(
