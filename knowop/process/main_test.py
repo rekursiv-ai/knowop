@@ -14,7 +14,7 @@ from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn, Self, cast, override
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import asyncio
@@ -63,7 +63,7 @@ from sagent.journal.types import (
 from sagent.model.scripted import Reply, ScriptedProvider, call, reply
 from sagent.providers import anthropic, openai
 from sagent.providers.catalog import ModelCatalog, ModelMemory
-from sagent.providers.table import ModelTags, models
+from sagent.providers.table import ModelTable, ModelTags, models
 from sagent.runtime import types
 from sagent.runtime.types import RuntimeEvent
 from sagent.tools import mcp
@@ -183,6 +183,7 @@ _CWD: Final[Path] = _THIS.parent
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator, Iterable, Iterator, Mapping
+    from types import ModuleType
 
     import queue
 
@@ -707,6 +708,10 @@ class _Opened:
     show_thinking: bool = False
     """Whether the screen it builds shows reasoning."""
 
+    models: ModelTable | None = None
+    """A vendor's models, the agent starting on their ``default``; ``None`` serves one
+    scripted model under any name."""
+
     raises: BaseException | None = None
     flags: list[Flags] = field(default_factory=list[Flags])
     given: list[Sequence[tuple[str, str]]] = field(
@@ -750,7 +755,7 @@ class _Opened:
         if self.raises is not None:
             raise self.raises
         assert flags.session is not None
-        provider = ScriptedProvider(replies=self.replies)
+        provider = ScriptedProvider(replies=self.replies, models=self.models)
         catalog = ModelCatalog(
             factories={
                 "scripted": partial(ScriptedProvider, replies=self.child_replies),
@@ -764,7 +769,7 @@ class _Opened:
         ):
             journal.append(*self.history)
             agent = Agent(
-                model=provider["scripted"],
+                model=provider["scripted" if self.models is None else "default"],
                 journal=journal,
                 tools=[RemoteTool(remote=remote)]
                 if self.remote_tools_only
@@ -1280,17 +1285,30 @@ def _chosen(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model", "effort"),
-    [("sol-6.1", "high"), ("gpt-4.1", "none")],
-    ids=["a model that offers high", "one that offers no effort"],
+    ("vendor", "model", "defaulted", "effort"),
+    [
+        (openai, "default", "astra-6.3", "medium"),
+        (openai, "gpt-4.1", "astra-6.3", "medium"),
+        (anthropic, "default", "opus-5.5", "high"),
+        (anthropic, "haiku-4.5", "haiku-4.5", "none"),
+    ],
+    ids=[
+        "sagent's default where astra is served",
+        "a model offering no effort where astra is served",
+        "sagent's default where no astra is",
+        "a model offering no effort where no astra is",
+    ],
 )
-async def test_knowops_effort_is_high_where_the_model_offers_it_and_stands_at_once(
+async def test_knowops_default_is_astra_at_medium_where_served_and_stands_at_once(
     tmp_path: Path,
+    vendor: ModuleType,
     model: str,
+    defaulted: str,
     effort: str,
 ) -> None:
     """A process killed before the first turn leaves the stood model for the next."""
-    provider = ScriptedProvider(models=models(openai, section="openai"))
+    section = vendor.__name__.rpartition(".")[2]
+    provider = ScriptedProvider(models=models(vendor, section=section))
     journal = JsonlJournal(tmp_path / "session.jsonl")
     agent = Agent(
         model=provider[model],
@@ -1299,13 +1317,15 @@ async def test_knowops_effort_is_high_where_the_model_offers_it_and_stands_at_on
         system_prompt="S",
     )
     async with journal, agent:
-        main_module.effort_default(agent)
+        await main_module.model_default(agent)
         stood = {each.kind: each.payload for each in agent.session.standing()}
 
-    assert agent.model.settings.thinking_effort == effort
-    assert (
-        ModelTags.parse(from_plain(stood["model"], ModelMemory).model).effort == effort
+    line = ModelTags.parse(from_plain(stood["model"], ModelMemory).model)
+    assert (agent.model.capability.model_id, agent.model.settings.thinking_effort) == (
+        defaulted,
+        effort,
     )
+    assert (line.model.rpartition("/")[2], line.effort) == (defaulted, effort)
 
 
 @pytest.mark.asyncio
@@ -2231,14 +2251,15 @@ async def test_a_line_a_killed_process_received_ends_stopped_once_at_the_next(
     assert stored == [[{"input": "i1", "outcome": "stopped"}]] * 2
 
 
-def test_knowops_effort_turns_thinking_on_where_it_cannot_be_off(
+@pytest.mark.asyncio
+async def test_knowops_effort_turns_thinking_on_where_it_cannot_be_off(
     tmp_path: Path,
 ) -> None:
     """Opus 5 takes thinking off only at ``high`` effort or below."""
     provider = ScriptedProvider(models=models(anthropic, section="anthropic"))
     agent = Agent(model=provider["opus-5.0"], tool_context=ToolContext(cwd=tmp_path))
     agent.model.settings = replace(agent.model.settings, thinking_budget="none")
-    main_module.effort_default(agent, "max")
+    await main_module.model_default(agent, effort="max")
     settings = agent.model.settings
     assert (settings.thinking_effort, settings.thinking_budget) == ("max", "auto")
 
@@ -2265,7 +2286,7 @@ def test_knowops_effort_turns_thinking_on_where_it_cannot_be_off(
         "a person's --model",
     ],
 )
-async def test_knowops_effort_is_set_for_a_new_session_alone_and_a_persons_wins(
+async def test_knowops_default_is_set_for_a_new_session_alone_and_a_persons_wins(
     opened: _Opened,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -2286,13 +2307,32 @@ async def test_knowops_effort_is_set_for_a_new_session_alone_and_a_persons_wins(
         restored=restored,
     )
     monkeypatch.setattr(main_module, "_journal", partial(_chosen, choice))
-    set_for: list[object] = []
-    monkeypatch.setattr(main_module, "effort_default", set_for.append)
+    set_for = AsyncMock()
+    monkeypatch.setattr(main_module, "model_default", set_for)
     async with _relayed() as relay, _serving(relay, args=args) as (task, _):
         await relay.close(CLOSE_ENDED)
         _ = await _exited(task)
 
-    assert set_for == ([opened.agent] if defaulted else [])
+    assert [each.args for each in set_for.await_args_list] == (
+        [(opened.agent,)] if defaulted else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_new_session_served_where_astra_is_runs_astra_at_medium(
+    opened: _Opened,
+) -> None:
+    opened.models = models(openai, section="openai")
+    async with _relayed() as relay, _serving(relay) as (task, _):
+        await relay.close(CLOSE_ENDED)
+        _ = await _exited(task)
+
+    assert opened.agent is not None
+    model = opened.agent.model
+    assert (model.capability.model_id, model.settings.thinking_effort) == (
+        "astra-6.3",
+        "medium",
+    )
 
 
 @pytest.mark.asyncio
