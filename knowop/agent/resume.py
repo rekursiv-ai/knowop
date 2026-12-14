@@ -39,6 +39,7 @@ import re
 from trackinizer.client.conversation import PartReader, read_part
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import state_dir
+from trackinizer.sagent.journal.jsonl import read_record
 from trackinizer.sagent.journal.types import (
     SessionRecord,
     UncategorizedRecord,
@@ -140,7 +141,8 @@ def session_journal(
 ) -> JournalChoice:
     """Return the journal an agent process continues ``session_id`` in, on this host.
 
-    The newest part's own journal, when this host holds it whole; for a session with
+    The newest part's own journal, when this host holds it whole and its model stands
+    on what ``offered`` holds; for a session with
     no parts, the newest journal this host wrote for it, else a new one; and
     otherwise one written from every stored part, in a new folder, so nothing local
     is renamed, merged or deleted.
@@ -184,7 +186,7 @@ def session_journal(
         )
     last = max(parts, key=lambda each: each.part)
     kept = _held_journal(folder, last)
-    if kept is not None:
+    if kept is not None and _stands_offered(kept, offered=offered):
         return JournalChoice(
             path=kept,
             part=last.name,
@@ -211,6 +213,26 @@ def _held_journal(folder: Path, part: PartBody) -> Path | None:
         return None
     path = folder / part.name.removesuffix(".jsonl") / "session.jsonl"
     return path if path.is_file() and _lines(path) >= part.records else None
+
+
+# A held journal goes on as written: sagent would refuse one whose model stands on a
+# provider this host lacks, as a subscription's journal on a keys-only start. Restored
+# instead, it stands on one offered, as a journal this host does not hold would.
+def _stands_offered(path: Path, *, offered: Collection[str]) -> bool:
+    """Return whether the model ``path`` stands last, and its cache, are all ``offered``."""
+    if not offered:
+        return True
+    with path.open("rb") as journal:
+        stood = [
+            record
+            for line in journal
+            if isinstance(record := read_record(line), UncategorizedRecord)
+            and record.kind == "model"
+        ]
+    if not stood:
+        return True
+    was = from_plain(stood[-1].payload, _Stood)
+    return all(_provider(line) in offered for line in [was["model"], *was["cache"]])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
