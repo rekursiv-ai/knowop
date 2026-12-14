@@ -794,6 +794,9 @@ _PLAN: Final = "work@anthropic-sub/opus-5.5+fullcontext+highthink"
 
 _SOL: Final = "openai/sol-6.2+fullcontext+highthink"
 
+_KEYED: Final = "work@anthropic/opus-5.5+fullcontext+highthink"
+"""``_PLAN`` on the keyed provider its subscription's extends."""
+
 
 class TestAHostThatLacksTheSessionsSignIn:
     """A restore on a host that offers only some providers, as a remote agent's."""
@@ -837,11 +840,7 @@ class TestAHostThatLacksTheSessionsSignIn:
             fallback="openai/sol-6.2",
         )
 
-        assert stood == {
-            "model": "work@anthropic/opus-5.5+fullcontext+highthink",
-            "cache": [_SOL],
-            "standing": "model",
-        }
+        assert stood == {"model": _KEYED, "cache": [_SOL], "standing": "model"}
         assert choice.unoffered == "anthropic-sub"
 
     @pytest.mark.parametrize(
@@ -873,6 +872,54 @@ class TestAHostThatLacksTheSessionsSignIn:
 
         assert stood == {"model": model, "cache": kept, "standing": "model"}
         assert choice.unoffered == "anthropic-sub"
+
+    @pytest.mark.parametrize(
+        ("line", "cache", "restored"),
+        [(_SOL, (), False), (_PLAN, (), True), (_SOL, (_PLAN,), True)],
+        ids=["offered", "model-lacked", "cache-lacked"],
+    )
+    def test_a_held_journal_standing_on_a_provider_the_host_lacks_is_restored(
+        self,
+        line: str,
+        cache: tuple[str, ...],
+        restored: bool,
+    ) -> None:
+        """Continued as held, sagent would refuse its subscription's model outright."""
+        folder = uuid4().hex
+        records: list[SessionRecord] = [_SAID[0], _model(line, cache=cache)]
+        held = _journal_here(folder, *records)
+        stored = _Stored(parts={0: (f"{folder}.jsonl", "sagent", records)})
+
+        choice = session_journal(
+            _SESSION_ID,
+            stored.listed(),
+            client=stored,
+            lossy=False,
+            offered=frozenset({"anthropic", "openai"}),
+            keyed=(("anthropic-sub", "anthropic"),),
+        )
+
+        assert (choice.restored, choice.path == held) == (restored, not restored)
+        assert _stood(_journal_lines(choice.path)[-1]) == {
+            "model": _SOL if line == _SOL else _KEYED,
+            "cache": [] if restored else list(cache),
+            "standing": "model",
+        }
+
+    def test_a_held_journal_that_stood_no_model_is_continued(self) -> None:
+        folder = uuid4().hex
+        held = _journal_here(folder, *_SAID)
+        stored = _Stored(parts={0: (f"{folder}.jsonl", "sagent", list(_SAID))})
+
+        choice = session_journal(
+            _SESSION_ID,
+            stored.listed(),
+            client=stored,
+            lossy=False,
+            offered=frozenset({"openai"}),
+        )
+
+        assert (choice.path, choice.restored) == (held, False)
 
     def test_a_session_that_stood_no_model_restores_as_it_stood(self) -> None:
         stored = _Stored(parts={0: (f"{uuid4().hex}.jsonl", "sagent", list(_SAID))})

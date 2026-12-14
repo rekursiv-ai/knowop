@@ -6011,9 +6011,9 @@ def test_each_call_a_process_makes_is_a_route_its_key_reaches() -> None:
         api_key="k",
         transport=httpx2.MockTransport(refused),
     ) as client:
-        for call in [*calls.values(), *additional]:
+        for request in [*calls.values(), *additional]:
             with pytest.raises(ClientError):
-                _ = call(client)
+                _ = request(client)
 
     members = {name for name in dir(ServeClient) if not name.startswith("_")}
     routes = [*sent, (WEBSOCKET, SESSION_PROCESS_WS_PATH), (WEBSOCKET, TOOLS_WS_PATH)]
