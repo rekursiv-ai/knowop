@@ -29,6 +29,7 @@ knowop run -- login --provider oaisub    # sagent's sign-in, on this computer
 knowop job submit -- python train.py   # a job on a GPU node, from this repository
 knowop job submit --host lab-box -- python train.py   # on your computer lab-box
 knowop upload ~/.claude # your finished Claude Code sessions, sub-agents and all
+knowop publish report.html --issue 7   # a page as an Artifact of Issue#7; prints its link
 knowop status           # server, account, your hosts, their runs, this computer's services
 knowop disconnect       # disconnect this computer and stop its agent processes
 ```
@@ -245,6 +246,7 @@ home folder each keep their own.
 | `knowop watch-pr add\|remove\|fix URL [--session S]` | Watches a GitHub pull request for session S (default `$TRAX_SESSION`), lets S go of it, or makes S the one agent that fixes it. `add` starts this host's serve when none runs. |
 | `knowop watch-pr status [URL]\|serve [--detach]\|stop` | Lists the watched pull requests and who watches, fixes and last read each; reads every one each minute through this host's `gh`, writing what GitHub says to its row and telling each watching agent the news; stops this host's serve. |
 | `knowop session` | Prints the session `$TRAX_SESSION` names, which `knowop run` sets for its agent's tools: its number and its UUID. |
+| `knowop publish FILE --issue N [--url OLD] [--description D]` | Publishes a page, `.html`, `.htm` or `.md`, as an HTML Artifact the Issue produces, with this host's login, and prints its UUID, revision and link. Markdown renders as a styled page. Every asset must be inside the page (an image as a `data:` URI or inline SVG); a page that references a local file is refused before any request. Each publish is a new revision with its own UUID and link; `--url` names the one it supersedes, by UUID or link. |
 | `knowop upload PATH... [--public] [--server ORG\|URL] [--format claude\|codex\|sagent] [--no-subagents] [--jobs N] [--dry-run]` | Sends finished Claude Code, Codex and sagent sessions, files or folders searched for them (`~/.claude`, `~/.codex/sessions`, sagent's projects, or a copy of any; Codex's compressed `.jsonl.zst` rollouts too), each as an AgentSession under the CLI's own id, started and ended when it was. Each sub-agent, a workflow's agents included, goes as an AgentSession of its own, in its spawner's audience, linked to it (`produced_by`). A new session is private unless `--public`; uploading again sends only the records the server lacks, and lands on the same AgentSession when the same login sends it. A session the server holds keeps the audience it has, whichever flag is given. `--server` uses knowop's saved login for that server; `--dry-run` lists what would go and contacts no server. Records are masked as a run's are (`TRAX_REDACT_NAMES`). Exits 1 when a session fails. |
 | `knowop --version` | Prints the version; from a checkout, its commit. |
 
