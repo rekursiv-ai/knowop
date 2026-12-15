@@ -3332,8 +3332,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.18.dev43+g04b1ca5fe"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#04b1ca5feb634af2af877d8477f35aca541a2a0e" }
+version = "0.1.18.dev46+ga9e2cac3e"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#a9e2cac3e1d9bf925b6b1c3d9444aa1339165df9" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3680,8 +3680,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.23.dev26+g1a10c92d8"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#1a10c92d88b9a7362af06c661433a2482df10e97" }
+version = "0.1.23.dev27+g3bd4d046b"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#3bd4d046b7329bc536eb99355e101dcf18a1a1ec" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },

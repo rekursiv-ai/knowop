@@ -72,6 +72,9 @@ _VISUAL: Final = "33333333-3333-4333-8333-3333333333c3"
 _SESSION: Final = "44444444-4444-4444-8444-4444444444c4"
 _DOWNLOAD: Final = b'{"seq": 412}\n{"part": 0, "idx": 0}\n'
 """What the session's download route answers: a header, then one record."""
+_ISSUE: Final = "55555555-5555-4555-8555-5555555555c5"
+_ARTIFACT: Final = "66666666-6666-4666-8666-6666666666c6"
+_PREVIOUS: Final = "77777777-7777-4777-8777-7777777777c7"
 
 
 class _Server:
@@ -106,11 +109,15 @@ class _Server:
         self.key_host: str | None = None
         """The host a login made the key for, as the profile names it, since keys
         name one: that host's logout revokes the key."""
+        self.published: list[dict[str, object]] = []
+        """Each Artifact publication's body, in order."""
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         if request.url.host in self.unreachable:
             raise httpx2.ConnectError("refused")
+        if request.url.path == "/api/artifacts/content":
+            self.published.append(json_loads(request.content, dict[str, object]))
         if request.url.path == DEVICE_CODE_PATH:
             self.host = json_loads(request.content, dict[str, object])["host"]
             return httpx2.Response(201, content=_CODE.model_dump_json())
@@ -189,6 +196,14 @@ class _Server:
             return httpx2.Response(200, json={"id": str(_SESSION), "seq": 412})
         if route == ("GET", f"/api/sessions/{_SESSION}/download"):
             return httpx2.Response(200, content=_DOWNLOAD)
+        if route == ("GET", "/api/inquiries/Issue/7"):
+            return httpx2.Response(200, json={"id": _ISSUE, "kind": "Issue"})
+        if route == ("POST", "/api/artifacts/content"):
+            revision = len(self.published)
+            return httpx2.Response(
+                201,
+                json={"artifact_id": _ARTIFACT, "revision": revision},
+            )
         if route == ("GET", f"/api/canvases/{_CANVAS}"):
             return httpx2.Response(200, json={"id": _CANVAS, "revision": 3})
         if route == ("POST", f"/api/canvases/{_CANVAS}/operations"):
@@ -1933,6 +1948,129 @@ def test_watch_pr_with_a_profile_named_before_it_asks_that_profiles_server(
     assert _knowop("--profile", "staging", "watch-pr", "status") == 1
 
     assert {r.url.host for r in server.requests[requests:]} == {"staging.example"}
+
+
+def test_publish_posts_the_file_under_the_issue_and_prints_its_link(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    page = tmp_path / "report.html"
+    page.write_text("<!doctype html><title>Loss curves</title><p>Down.</p>")
+    assert _knowop("login", "acme") == 0
+    capsys.readouterr()
+
+    code = _knowop("publish", str(page), "--issue", "7", "--description", "Falls.")
+
+    assert (code, capsys.readouterr().out) == (
+        0,
+        (
+            f"artifact: {_ARTIFACT}\n"
+            "revision: 1\n"
+            f"link: https://acme.knowop.ai/api/artifacts/{_ARTIFACT}/html\n"
+        ),
+    )
+    assert server.published == [
+        {
+            "issue_id": _ISSUE,
+            "title": "Loss curves",
+            "summary": "Falls.",
+            "format": "html",
+            "html": "<!doctype html><title>Loss curves</title><p>Down.</p>",
+        },
+    ]
+    [post] = [r for r in server.requests if r.url.path == "/api/artifacts/content"]
+    assert post.headers["authorization"] == f"Bearer {_KEY}"
+
+
+def test_publish_with_url_publishes_a_new_revision_of_that_artifact(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    page = tmp_path / "plan.md"
+    page.write_text("# Plan\n\nStep one.\n")
+    assert _knowop("login", "acme") == 0
+    assert _knowop("publish", str(page), "--issue", "Issue#7") == 0
+    capsys.readouterr()
+
+    code = _knowop(
+        "publish",
+        str(page),
+        "--issue",
+        "Issue#7",
+        "--url",
+        f"https://acme.knowop.ai/api/artifacts/{_PREVIOUS}/html",
+    )
+
+    assert code == 0
+    assert "revision: 2\n" in capsys.readouterr().out
+    first, second = server.published
+    assert "previous_artifact_id" not in first
+    assert second["previous_artifact_id"] == _PREVIOUS
+    assert (second["title"], second["summary"]) == ("Plan", "Plan")
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "argv", "said"),
+    [
+        (
+            "notes.txt",
+            "x",
+            (),
+            "knowop: Page must be .html, .htm, or .md, not '.txt'.\n",
+        ),
+        ("report.html", None, (), "knowop: cannot read "),
+        ("plot.html", '<img src="plot.png">', (), "inline SVG"),
+        ("report.html", "<p>x</p>", ("--url", "no-id"), "exactly one Artifact"),
+        ("report.html", "<p>x</p>", ("--issue", "first"), "cannot parse reference"),
+    ],
+)
+def test_publish_refuses_what_it_cannot_publish_and_sends_nothing(
+    *,
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    text: str | None,
+    argv: tuple[str, ...],
+    said: str,
+) -> None:
+    page = tmp_path / name
+    if text is not None:
+        page.write_text(text)
+    assert _knowop("login", "acme") == 0
+    capsys.readouterr()
+    requests = len(server.requests)
+
+    code = _knowop("publish", str(page), "--issue", "7", *argv)
+
+    assert code == 1
+    assert said in capsys.readouterr().err
+    assert len(server.requests) == requests
+
+
+def test_publish_without_a_login_says_to_log_in(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    page = tmp_path / "report.html"
+    page.write_text("<p>x</p>")
+
+    assert _knowop("publish", str(page), "--issue", "7") == 1
+
+    assert server.requests == []
+    assert capsys.readouterr().err == "knowop: not logged in; run knowop login\n"
+
+
+def test_publish_help_names_the_file_types_and_the_revision_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    text = _help(capsys, "publish")
+
+    assert ".html, .htm or .md" in text
+    assert "--url" in text
 
 
 @dataclass(slots=True, kw_only=True)

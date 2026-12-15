@@ -27,6 +27,8 @@ Examples:
   knowop watch-pr add URL --session Agent#412
                           tell session 412's agent when the pull request's checks fail
   knowop session          the session whose agent runs this command
+  knowop publish report.html --issue 7
+                          publish a page as an Artifact of Issue#7; print its link
   knowop upload ~/.claude send finished Claude Code, Codex and sagent sessions
   knowop status           profile, server, account, hosts, their runs, services
   knowop logs -f          follow this computer's connect
@@ -55,6 +57,7 @@ import sys
 import time
 import uuid
 
+from trackinizer.client.artifacts.publish import publish_page
 from trackinizer.client.client import Client, server_url
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.userdirs import config_dir, state_dir
@@ -209,6 +212,15 @@ class _UploadFlags(Protocol):
     no_subagents: bool
     jobs: int
     dry_run: bool
+
+
+class _PublishFlags(Protocol):
+    """The flags of ``publish``."""
+
+    file: Path
+    issue: str
+    url: str
+    description: str
 
 
 class _DownloadFlags(Protocol):
@@ -436,6 +448,19 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         help="AgentSession#N or a UUID (default: the session $TRAX_SESSION names)",
     )
     download.add_argument("-o", "--output", type=Path, help="the file to write")
+    _add_publish_arguments(
+        verbs.add_parser(
+            "publish",
+            help="publish a page as an Artifact of an Issue, and print its link",
+            description=(
+                "Publish a page file, .html, .htm or .md, as an HTML Artifact that an "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+                "Issue produces, and print its link. Markdown renders as a styled "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+                "page. Every asset must be inside the page: an image as a data: URI "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+                "or inline SVG. Each publish is a new revision with its own link; "  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+                "--url names the one it supersedes."  # pragma: no mutate[diagnostic-text] -- Argparse help a person reads; no code matches its wording.
+            ),
+        ),
+    )
     _add_upload_arguments(
         verbs.add_parser(
             "upload",
@@ -521,6 +546,26 @@ def _add_connect_arguments(parser: argparse.ArgumentParser) -> None:
     # Only a service's definition names it: the service's own run keeps this log under
     # 5 MiB, and exits 0 on a refusal no restart can change, so it is not restarted.
     parser.add_argument("--log-file", default="", help=argparse.SUPPRESS)
+
+
+def _add_publish_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the flags of ``publish`` on ``parser``."""
+    parser.add_argument("file", type=Path, metavar="FILE", help="the page")
+    parser.add_argument(
+        "--issue",
+        required=True,
+        help="the Issue that produces it: 7, Issue#7 or a UUID",
+    )
+    parser.add_argument(
+        "--url",
+        default="",
+        help="the revision this one supersedes: its UUID or its link",
+    )
+    parser.add_argument(
+        "--description",
+        default="",
+        help="one sentence shown above the page (default: its title)",
+    )
 
 
 def _add_upload_arguments(parser: argparse.ArgumentParser) -> None:
@@ -614,6 +659,8 @@ def _run(
             menubar.run(stop=services.stop)
         case "upload":
             _upload(cast(_UploadFlags, flags), named=named)
+        case "publish":
+            _publish(cast(_PublishFlags, flags), named=named)
         case "session" if cast(_DownloadFlags, flags).session_verb == "download":
             _download(cast(_DownloadFlags, flags), named=named)
         case "session":
@@ -678,6 +725,33 @@ class _Numbered(TypedDict):
 def _client(profile: Profile) -> Client:
     """Return a client of the server ``profile`` logged in to, with its key."""
     return Client(profile.url, api_key=profile.api_key)
+
+
+# The page is read, rendered and checked before the first request, so one that
+# cannot be published sends nothing. Its assets must be inside it: a sandboxed
+# Artifact page loads no file of its own.
+def _publish(flags: _PublishFlags, *, named: str) -> None:
+    """Publish ``flags.file`` as an Artifact ``flags.issue`` produces; print its link."""
+    _, profile = _profile(named)
+    try:
+        with _client(profile) as http:
+            revision = publish_page(
+                http,
+                flags.file,
+                issue=parse_ref(
+                    f"Issue#{flags.issue}" if flags.issue.isdigit() else flags.issue,
+                ),
+                files={},
+                replaces=flags.url,
+                summary=flags.description,
+            )
+            echo(f"artifact: {revision.artifact_id}")
+            echo(f"revision: {revision.revision}")
+            echo(f"link: {http.base_url}/api/artifacts/{revision.artifact_id}/html")
+    except OSError as error:
+        raise ClientError(f"cannot read {flags.file}: {error.strerror}") from error
+    except ValueError as error:
+        raise ClientError(str(error)) from error
 
 
 # A session that fails is said on its line, and the batch goes on; then the command
