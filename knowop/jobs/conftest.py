@@ -150,12 +150,12 @@ class _Host:
 
     def host_job_view(self, job_id: int) -> HostJobView:
         if job_id != 9:
-            raise ValueError("Expected job_id == 9.")
+            raise ValueError(f"The fake host has only job 9, not {job_id}.")
         return self.views.pop(0) if len(self.views) > 1 else self.views[0]
 
     def host_job_log(self, job_id: int, *, offset: int, wait: float) -> ReadReply:
         if job_id != 9:
-            raise ValueError("Expected job_id == 9.")
+            raise ValueError(f"The fake host has only job 9, not {job_id}.")
         del wait
         self.reads.append(("log", offset))
         if self.log_reply is not None:
@@ -171,7 +171,7 @@ class _Host:
 
     def host_job_manifest(self, job_id: int) -> ReadReply:
         if job_id != 9:
-            raise ValueError("Expected job_id == 9.")
+            raise ValueError(f"The fake host has only job 9, not {job_id}.")
         if self.listing is not None:
             return self.listing
         return ReadReply(
@@ -180,7 +180,7 @@ class _Host:
 
     def host_job_file(self, job_id: int, path: str, *, offset: int) -> ReadReply:
         if job_id != 9:
-            raise ValueError("Expected job_id == 9.")
+            raise ValueError(f"The fake host has only job 9, not {job_id}.")
         self.reads.append((path, offset))
         reply = self.folder.read_file(
             path,
@@ -427,7 +427,7 @@ class _Node:
             key.with_suffix(".pub").write_text(f"{_PUBLIC} knowop-job\n")
             return 0
         if stdout is None:
-            raise ValueError("Expected stdout is not None.")
+            raise ValueError("Node calls need a stdout.")
         words = list(argv[argv.index("--") + 1 :])
         self.words.append(words)
         identity = next(arg for arg in argv if arg.startswith("IdentityFile="))
@@ -440,9 +440,9 @@ class _Node:
                 _ = stdout.write("".join(f"{each}\n" for each in self.bases).encode())
             case "upload":
                 if stdin is None:
-                    raise ValueError("Expected stdin is not None.")
+                    raise ValueError("Upload needs a stdin.")
                 if isinstance(stdin, bytes):
-                    raise TypeError("Expected not isinstance(stdin, bytes).")
+                    raise TypeError("Upload stdin must be a stream, not bytes.")
                 data = stdin.read()
                 self.uploaded.append(data)
                 if code := self.upload_codes.pop(0):
@@ -557,7 +557,7 @@ def _fake_source(
 
     def bundle(snap: Snapshot, bases: Sequence[str], out: Path) -> BundleInfo:
         if snap.commit != _COMMIT:
-            raise ValueError("Expected snap.commit == _COMMIT.")
+            raise ValueError(f"Bundled snapshot {snap.commit} is not the fake commit.")
         outs.append(out.name)
         scratches.append(out.parent.name)
         bundled.append(list(bases))

@@ -433,8 +433,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.17.dev23+gbd0749735"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#bd07497351d83b0f6f2a412362aa28921a3cde3e" }
+version = "0.1.17.dev25+g2b7e9c8c3"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#2b7e9c8c3e56e9b0b662ccd7f96bbb4cddcc5d7a" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -2759,8 +2759,8 @@ wheels = [
 
 [[package]]
 name = "rekursiv-ai-typings"
-version = "0.1.30.dev17+g099c98eec"
-source = { git = "https://github.com/rekursiv-ai/typings?branch=main#099c98eecd154d96dae42bd49c9687cc8dd4662e" }
+version = "0.1.30.dev19+gee76f2978"
+source = { git = "https://github.com/rekursiv-ai/typings?branch=main#ee76f297867b41450eace70bdee50bc09fd894df" }
 
 [[package]]
 name = "requests"
@@ -3001,8 +3001,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.9.dev61+ga4af7ea3b"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#a4af7ea3b882a9dc0d9a83b648f3ea56d2a767ce" }
+version = "0.2.9.dev64+g733befd2b"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#733befd2bdc7313b6e8e8fb2da220ec81eac9ac6" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },
@@ -3332,8 +3332,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.18.dev46+ga9e2cac3e"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#a9e2cac3e1d9bf925b6b1c3d9444aa1339165df9" }
+version = "0.1.18.dev49+g82bd8bb8e"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#82bd8bb8e300e92ba6e58a2f84c60501e73353d0" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3680,8 +3680,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.23.dev27+g3bd4d046b"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#3bd4d046b7329bc536eb99355e101dcf18a1a1ec" }
+version = "0.1.23.dev29+g2f4e9266b"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#2f4e9266b5947f5dd8daf47c3da9a4b1a77a824f" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },

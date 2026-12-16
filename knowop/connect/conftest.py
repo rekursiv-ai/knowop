@@ -83,9 +83,7 @@ class _Client:
         wait_sec: float,
     ) -> TerminalWait | None:
         if (host_id, instance, wait_sec) != (_HOST, _INSTANCE, 25):
-            raise ValueError(
-                "Expected (host_id, instance, wait_sec) == (_HOST, _INSTANCE, 25).",
-            )
+            raise ValueError(f"Unscripted wait: {host_id}, {instance}, {wait_sec} s.")
         if self._answers:
             answer = self._answers.pop(0)
             if isinstance(answer, ClientError):
@@ -327,11 +325,11 @@ def _unscoped(
     runtime_sec: float | None = None,
 ) -> list[str]:
     if not unit.startswith("knowop-prepare-"):
-        raise ValueError('Expected unit.startswith("knowop-prepare-").')
+        raise ValueError(f"Unit {unit!r} is not a knowop-prepare- unit.")
     if memory_mb != 256:
-        raise ValueError("Expected memory_mb == 256.")
+        raise ValueError(f"Preparation memory should be 256 MB, got {memory_mb}.")
     if runtime_sec is None:
-        raise ValueError("Expected runtime_sec is not None.")
+        raise ValueError("Preparation needs a runtime limit.")
     return list(argv)
 
 
