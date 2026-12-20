@@ -29,7 +29,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, TypedDict, cast
@@ -46,13 +45,7 @@ import time
 
 from trackinizer.client.errors import ClientError
 from trackinizer.lib.posix import systemd
-from trackinizer.lib.userdirs import (
-    base_dir_variables,
-    config_dir,
-    data_dir,
-    runtime_dir_variables,
-    state_dir,
-)
+from trackinizer.lib.userdirs import base_dir_variables, config_dir, data_dir, state_dir
 from trackinizer.server.version import build_sha
 from treekle import from_plain
 
@@ -468,16 +461,11 @@ class Services:
         _refuse(argv, *self.run(argv))
 
 
-def here(
-    run: systemd.Run = systemd.run,
-    *,
-    logind: Path = Path("/run/user"),
-) -> Services | None:
+def here(run: systemd.Run = systemd.run) -> Services | None:
     """Return this computer's user service manager, or ``None`` where it has none.
 
     Args:
       run: Runs ``systemctl`` here, and the managers' commands later.
-      logind: Where logind keeps each user's runtime folder.
 
     Returns:
       services: launchd's on macOS; systemd's on Linux where ``systemctl --user``
@@ -491,18 +479,8 @@ def here(
             folder=Path.home() / "Library" / "LaunchAgents",
             run=run,
             menubar_problem=menubar.problem,
-            set_icon=menubar.set_icon,
             install_app=macos_app.install,
         )
-    # A login without PAM (sshd's ``UsePAM no``) sets no runtime folder, and
-    # ``systemctl --user`` then finds no manager, though linger keeps one running.
-    missing = {
-        name: value
-        for name, value in runtime_dir_variables(logind=logind).items()
-        if os.environ.get(name) != value
-    }
-    if missing:
-        run = partial(_with_variables, run, missing)
     if run(["systemctl", "--user", "show-environment"])[0] != 0:
         return None
     return Services(manager="systemd", folder=_unit_folder(run), run=run)
@@ -685,17 +663,6 @@ def _refuse(argv: Sequence[str], code: int, out: str) -> None:
     if code:
         said = f": {out.strip()}" if out.strip() else ""
         raise ClientError(f"{' '.join(argv)} failed with exit {code}{said}")
-
-
-def _with_variables(
-    run: systemd.Run,
-    variables: dict[str, str],
-    argv: Sequence[str],
-) -> tuple[int, str]:
-    """Run ``argv`` with ``variables`` set, through ``env``."""
-    return run(
-        ["env", *(f"{name}={value}" for name, value in variables.items()), *argv],
-    )
 
 
 # The manager reads units from its own config folder, which a shell that moved its own

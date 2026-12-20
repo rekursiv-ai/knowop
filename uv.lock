@@ -23,12 +23,14 @@ required-markers = [
 conflicts = [[
     { package = "knowop", extra = "cpu" },
     { package = "knowop", extra = "cu126" },
+    { package = "knowop", extra = "cu128" },
     { package = "knowop", extra = "cu130" },
     { package = "knowop", extra = "cu132" },
     { package = "knowop", extra = "cu134" },
 ], [
     { package = "knowop", extra = "cpu" },
     { package = "knowop", extra = "cu126" },
+    { package = "knowop", extra = "cu128" },
     { package = "knowop", extra = "cu130" },
     { package = "knowop", extra = "cu134" },
     { package = "knowop", group = "default-cuda" },
@@ -433,8 +435,8 @@ wheels = [
 
 [[package]]
 name = "codedoctor"
-version = "0.1.18.dev2+g98ba50eed"
-source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#98ba50eed41ba3abe437bcf3281fff06ac3f5b9a" }
+version = "0.1.18.dev3+g5b8ba0ce3"
+source = { git = "https://github.com/rekursiv-ai/codedoctor?branch=main#5b8ba0ce38525f60caf266c425954549168cbfae" }
 dependencies = [
     { name = "pyyaml" },
     { name = "rignore" },
@@ -2759,8 +2761,8 @@ wheels = [
 
 [[package]]
 name = "rekursiv-ai-typings"
-version = "0.1.31.dev1+g052149ee1"
-source = { git = "https://github.com/rekursiv-ai/typings?branch=main#052149ee119efdf7b4d67ba30c4b9285c23acc56" }
+version = "0.1.31.dev3+gccd745fe0"
+source = { git = "https://github.com/rekursiv-ai/typings?branch=main#ccd745fe0a7c6bb0d24159400d12985149f8e33b" }
 
 [[package]]
 name = "requests"
@@ -3001,8 +3003,8 @@ wheels = [
 
 [[package]]
 name = "sagent"
-version = "0.2.9.dev66+gc6b1fb898"
-source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#c6b1fb898836d1eab9e07de870d101f2545a5db8" }
+version = "0.2.9.dev67+g6d52feda6"
+source = { git = "https://github.com/rekursiv-ai/sagent?branch=main#6d52feda6a6b56bf3a36790999da50e97a5bd3ed" }
 dependencies = [
     { name = "bashlex" },
     { name = "cachetools" },
@@ -3332,8 +3334,8 @@ wheels = [
 
 [[package]]
 name = "trackinizer"
-version = "0.1.18.dev54+g34e8d16c0"
-source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#34e8d16c0af1c55979a5765d92c1515a6ad73604" }
+version = "0.1.18.dev58+gfde62e9af"
+source = { git = "https://github.com/rekursiv-ai/trackinizer?branch=main#fde62e9af13988f0bea8129913bf5981992a9496" }
 dependencies = [
     { name = "bashlex" },
     { name = "httpx2" },
@@ -3680,8 +3682,8 @@ wheels = [
 
 [[package]]
 name = "wesearch"
-version = "0.1.23.dev31+ga6a9c2798"
-source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#a6a9c2798f988476b9b92dba0e049a0ce4f894a3" }
+version = "0.1.23.dev32+g2c6033b24"
+source = { git = "https://github.com/rekursiv-ai/wesearch?branch=main#2c6033b24e9f357d9a9ae0d33149e599f10aee94" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "brotli" },
