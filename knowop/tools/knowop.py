@@ -71,7 +71,7 @@ type Action = Literal[
     "campaign.score",
 ]
 
-type Verdict = Literal["works", "doesnt", "inconclusive"]  # codespell:ignore doesnt
+type Verdict = Literal["works", "doesnt", "inconclusive"]
 """A campaign iteration's keep-or-revert call, as the campaign view reads it."""
 
 
