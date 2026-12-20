@@ -43,8 +43,8 @@ _MENUBAR: Final = "ai.rekursiv.knowop.menubar"
 class _Manager:
     """Stands in for launchctl, systemctl, loginctl and uv: records each command.
 
-    Each answers ``(0, "")`` unless its subcommand, read past an ``env`` that sets
-    variables first, is scripted; ``uv`` is not on ``PATH`` (127) unless ``cache``
+    Each answers ``(0, "")`` unless its subcommand is scripted; ``uv`` is not on
+    ``PATH`` (127) unless ``cache``
     scripts ``uv cache dir``. Its commands, and those for the menu bar agent, are kept
     apart from the connect agents'.
     """
@@ -62,8 +62,6 @@ class _Manager:
         (self.menubar if any(_MENUBAR in word for word in argv) else self.calls).append(
             list(argv),
         )
-        if argv[0] == "env":
-            argv = [each for each in argv[1:] if "=" not in each]
         verb = argv[2] if argv[1] == "--user" else argv[1]
         return self.answers.get(verb.replace("-", "_"), (0, ""))
 
@@ -1185,16 +1183,15 @@ def test_a_mac_has_launchd_with_the_users_launch_agents(
 )
 def test_linux_has_systemd_only_where_its_user_manager_answers(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     answer: tuple[int, str],
     found: bool,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
     run = _Manager(show_environment=answer)
 
-    services = service.here(run, logind=tmp_path)
+    services = service.here(run)
 
+    assert run.calls[0] == ["systemctl", "--user", "show-environment"]
     expected = Services(
         manager="systemd",
         folder=config_dir()
@@ -1203,36 +1200,6 @@ def test_linux_has_systemd_only_where_its_user_manager_answers(
         run=run,
     )
     assert services == (expected if found else None)
-
-
-def test_a_login_without_a_runtime_dir_reaches_the_lingering_manager_through_logind(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    (tmp_path / str(os.getuid())).mkdir()
-    run = _Manager()
-
-    services = service.here(run, logind=tmp_path)
-    assert services is not None
-    services.run(["systemctl", "--user", "daemon-reload"])
-
-    runtime = f"XDG_RUNTIME_DIR={tmp_path / str(os.getuid())}"
-    assert services.manager == "systemd"
-    assert run.calls == [
-        ["env", runtime, "systemctl", "--user", "show-environment"],
-        [
-            "env",
-            runtime,
-            "systemctl",
-            "--user",
-            "show",
-            "--property=UnitPath",
-            "--value",
-        ],
-        ["env", runtime, "systemctl", "--user", "daemon-reload"],
-    ]
 
 
 @pytest.mark.parametrize(
@@ -1255,15 +1222,13 @@ def test_a_login_without_a_runtime_dir_reaches_the_lingering_manager_through_log
 )
 def test_units_go_where_the_manager_reads_them_not_where_the_shell_moved_its_config(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     unit_path: tuple[int, str],
     folder: str | None,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
     run = _Manager(show=unit_path)
 
-    services = service.here(run, logind=tmp_path)
+    services = service.here(run)
 
     assert services is not None
     assert (
