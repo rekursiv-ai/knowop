@@ -1287,19 +1287,19 @@ def _chosen(
 @pytest.mark.parametrize(
     ("vendor", "model", "defaulted", "effort"),
     [
+        (anthropic, "default", "opus-5.6", "medium"),
+        (anthropic, "haiku-4.5", "opus-5.6", "medium"),
         (openai, "default", "astra-6.3", "medium"),
         (openai, "gpt-4.1", "astra-6.3", "medium"),
-        (anthropic, "default", "opus-5.5", "high"),
-        (anthropic, "haiku-4.5", "haiku-4.5", "none"),
     ],
     ids=[
-        "sagent's default where astra is served",
-        "a model offering no effort where astra is served",
-        "sagent's default where no astra is",
-        "a model offering no effort where no astra is",
+        "sagent's default where opus is served",
+        "a model offering no effort where opus is served",
+        "sagent's default where astra is served and no opus",
+        "a model offering no effort where astra is served and no opus",
     ],
 )
-async def test_knowops_default_is_astra_at_medium_where_served_and_stands_at_once(
+async def test_knowops_default_is_opus_else_astra_at_medium_and_stands_at_once(
     tmp_path: Path,
     vendor: ModuleType,
     model: str,
@@ -2259,7 +2259,7 @@ async def test_knowops_effort_turns_thinking_on_where_it_cannot_be_off(
     provider = ScriptedProvider(models=models(anthropic, section="anthropic"))
     agent = Agent(model=provider["opus-5.0"], tool_context=ToolContext(cwd=tmp_path))
     agent.model.settings = replace(agent.model.settings, thinking_budget="none")
-    await main_module.model_default(agent, effort="max")
+    await main_module.model_default(agent, models=(), effort="max")
     settings = agent.model.settings
     assert (settings.thinking_effort, settings.thinking_budget) == ("max", "auto")
 
@@ -2319,7 +2319,7 @@ async def test_knowops_default_is_set_for_a_new_session_alone_and_a_persons_wins
 
 
 @pytest.mark.asyncio
-async def test_a_new_session_served_where_astra_is_runs_astra_at_medium(
+async def test_a_new_session_served_astra_and_no_opus_runs_astra_at_medium(
     opened: _Opened,
 ) -> None:
     opened.models = models(openai, section="openai")

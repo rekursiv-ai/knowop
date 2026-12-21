@@ -191,7 +191,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "KNOWOP_EFFORT",
-    "KNOWOP_MODEL",
+    "KNOWOP_MODELS",
     "Receipts",
     "ServeClient",
     "agent_tools",
@@ -203,16 +203,14 @@ __all__ = [
 ]
 
 
-KNOWOP_MODEL: Final = "astra+medthink"
-"""The model every agent knowop starts runs on, where its provider serves it, until its
-session picks another (Dan, 2026-12-14: "update knowop to use astra 6.3 med by
-default"): its family's newest, as sagent's roles name a family, so it cannot go
-stale. One value, which a person's stored preference is to replace."""
+KNOWOP_MODELS: Final = ("opus+medthink", "astra+medthink")
+"""The models every agent knowop starts runs on, the first its provider serves, until
+its session picks another: each its family's newest, as sagent's roles name a family,
+so none can go stale. One value, which a person's stored preference is to replace."""
 
-KNOWOP_EFFORT: Final[ThinkingEffort] = "high"
-"""The thinking effort an agent knowop starts runs at where its provider serves no
-:data:`KNOWOP_MODEL`, on sagent's default model, where that offers it (Dan,
-2026-11-14: "For KnowOp, let's set a default of high for everything for now")."""
+KNOWOP_EFFORT: Final[ThinkingEffort] = "medium"
+"""The thinking effort an agent knowop starts runs at where its provider serves none
+of :data:`KNOWOP_MODELS`, on sagent's default model, where that offers it."""
 
 _GIVE_UP_SEC: Final = 600.0
 """How long a headless process runs without its socket before it ends itself."""
@@ -795,32 +793,37 @@ def answer_interrupted(agent: Agent) -> None:
 async def model_default(
     agent: Agent,
     *,
-    model: str = KNOWOP_MODEL,
+    models: tuple[str, ...] = KNOWOP_MODELS,
     effort: ThinkingEffort = KNOWOP_EFFORT,
 ) -> None:
-    """Set a new session's agent to ``model`` where its provider serves it.
+    """Set a new session's agent to the first of ``models`` its provider serves.
 
     Its provider is the one sagent started it on, so the default never moves a session
-    to a provider its host has not signed in to. A provider that serves no ``model``
-    leaves sagent's, at ``effort`` where that offers it; one that offers no such effort
-    keeps its own default, so a start never fails for either. The model stands with its
-    settings at once, so the session's next process recalls it, as it recalls a
-    person's ``/model``.
+    to a provider its host has not signed in to. A provider that serves none of
+    ``models`` leaves sagent's, at ``effort`` where that offers it; one that offers no
+    such effort keeps its own default, so a start never fails for either. The model
+    stands with its settings at once, so the session's next process recalls it, as it
+    recalls a person's ``/model``.
 
     Args:
       agent: The session's root agent, opened, before its first turn.
-      model: The model line; knowop's own default unless something more specific says.
-      effort: The effort on sagent's model where the provider serves no ``model``.
+      models: The model lines, in order; knowop's own default unless something more
+        specific says.
+      effort: The effort on sagent's model where the provider serves none of ``models``.
 
     """
     current = agent.model
-    try:
-        agent.model = await successor(
-            current.provider.__getitem__,
-            model,
-            current=current,
-        )
-    except ValueError:
+    for model in models:
+        try:
+            agent.model = await successor(
+                current.provider.__getitem__,
+                model,
+                current=current,
+            )
+            break
+        except ValueError:
+            continue
+    else:
         if effort in current.capability.values("thinking_effort"):
             current.settings = current.capability.with_choices(
                 current.settings,
