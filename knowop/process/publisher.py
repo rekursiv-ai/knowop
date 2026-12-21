@@ -517,7 +517,12 @@ class Publisher:
 
     def _let_go(self, label: str, error: ClientError | _NoSpawnerError) -> bool:
         """Stop uploading ``label``'s journal on an answer no retry changes."""
-        if isinstance(error, ClientError) and error.status_code not in _GONE:
+        # A stale one's session goes on under the process that replaced this one.
+        if (
+            isinstance(error, ClientError)
+            and error.status_code not in _GONE
+            and error.code != STALE_PART
+        ):
             return False
         logger.warning("did not store agent %s: %s", label, error)
         return True
