@@ -18,8 +18,10 @@ on the host that wrote it. Each such agent's session is the one spawned below th
 whose part is named for that journal's folder, as the publisher names it (a fork's
 copies keep their parts' names and ``cli_session_id``); it is restored the same way, in
 a folder of the new journal's, as sagent places a child's (``child_journal``), and the
-record names it there. The publisher goes on in that session, re-opened by its
-``cli_session_id`` below its spawner's. An agent whose session is not found, names no
+record names it there. That folder is named from the session's ``cli_session_id``, by
+which the next restore finds an agent that has stored no part under it since. The
+publisher goes on in that session, re-opened by its ``cli_session_id`` below its
+spawner's. An agent whose session is not found, names no
 ``cli_session_id`` or does not restore is left out, as before, and named in
 :attr:`JournalChoice.lost`. One whose model moved, as the session's own may, is named
 in :attr:`JournalChoice.switched`.
@@ -27,11 +29,12 @@ in :attr:`JournalChoice.switched`.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NotRequired, Protocol, TypedDict
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import logging
 import re
@@ -69,6 +72,10 @@ __all__ = ["AgentReader", "JournalChoice", "RestoredAgent", "session_journal"]
 _STANDING_CHILDREN: Final = frozenset({"persistent_agent", "watcher"})
 """The standing records that make sagent start a child again from its journal, which
 a restored session's host does not hold."""
+
+_READS: Final = 4
+"""How many reads of the server run at once: under the 8 connections a ``Client``
+pools, past which a read waits 5 s for one and fails."""
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +283,13 @@ def _restored(
         lost=[],
         switched=[],
     )
-    path, unoffered = _written(session_id, parts, folder=folder, restore=restore)
+    path, unoffered = _written(
+        session_id,
+        parts,
+        folder=folder,
+        name=uuid4().hex,
+        restore=restore,
+    )
     # Counted as stored, so the host's model goes up in no part: a later restore on a
     # host that holds the session's own sign-in resumes on the model it stood.
     return JournalChoice(
@@ -299,6 +312,7 @@ def _written(
     parts: Sequence[PartBody],
     *,
     folder: Path,
+    name: str,
     restore: _Restore,
 ) -> tuple[Path, str]:
     """Write a session's journal and its running agents'; return it and whose model moved."""
@@ -312,11 +326,12 @@ def _written(
         )
     records: list[SessionRecord] = []
     sealed: list[str | None] = []
-    for part in sorted(native, key=lambda each: each.part):
-        read, seals = _captured(restore.client, session_id, part, lossy=restore.lossy)
+    for read, seals in _read_together(
+        lambda part: _captured(restore.client, session_id, part, lossy=restore.lossy),
+        sorted(native, key=lambda each: each.part),
+    ):
         records.extend(read)
         sealed.extend(seals)
-    name = uuid4().hex
     moved = _agents_written(session_id, records, into=folder / name, restore=restore)
     kept = [
         (named, seal)
@@ -377,7 +392,7 @@ def _agents_written(
         return {}
     moved: dict[str, Path] = {}
     for journal, label in running.items():
-        agent, cli_session_id = spawned.get(f"{Path(journal).parent.name}.jsonl", _NONE)
+        agent, cli_session_id = _spawned_agent(Path(journal), spawned)
         if agent is None or cli_session_id is None:
             logger.warning(
                 "no stored session of agent %r to go on in",  # pragma: no mutate[diagnostic-text] -- Only an operator reads this warning.
@@ -390,6 +405,7 @@ def _agents_written(
                 agent,
                 restore.client.read_session_parts(agent),
                 folder=into,
+                name=_restored_folder(cli_session_id, within=into.name),
                 restore=restore,
             )
         except (
@@ -465,14 +481,51 @@ def _spawned(
 ) -> dict[str, tuple[UUID, str | None]]:
     """Return each part name of the sessions spawned below ``session_id``: whose, and its id."""
     row = from_plain(client.get(f"/api/web/get/{session_id}"), _Row)
+    below = [
+        (UUID(link["id"]), link.get("cli_session_id"))
+        for link in row["backlinks"].get("produced_by", [])
+        if link["kind"] == "AgentSession"
+    ]
+    listed = _read_together(lambda each: client.read_session_parts(each[0]), below)
     found: dict[str, tuple[UUID, str | None]] = {}
-    for link in row["backlinks"].get("produced_by", []):
-        if link["kind"] != "AgentSession":
-            continue
-        below = UUID(link["id"])
-        for part in client.read_session_parts(below):
-            found.setdefault(part.name, (below, link.get("cli_session_id")))
+    for each, parts in zip(below, listed, strict=True):
+        for part in parts:
+            found.setdefault(part.name, each)
     return found
+
+
+# A restore moves an agent's journal to a folder no stored part is named for until the
+# agent next saves, and an idle one may be moved again before it does.
+def _spawned_agent(
+    journal: Path,
+    spawned: Mapping[str, tuple[UUID, str | None]],
+) -> tuple[UUID, str | None] | tuple[None, None]:
+    """Return whose ``journal`` is, by its stored part or as a restore named it."""
+    folder = journal.parent
+    stored = spawned.get(f"{folder.name}.jsonl")
+    if stored is not None:
+        return stored
+    return next(
+        (
+            each
+            for each in spawned.values()
+            if each[1] is not None
+            and _restored_folder(each[1], within=folder.parent.name) == folder.name
+        ),
+        _NONE,
+    )
+
+
+# The id, not the session's: a copy of the chat keeps it and holds sessions of its own.
+def _restored_folder(cli_session_id: str, *, within: str) -> str:
+    """Return the folder a restore into the folder ``within`` writes an agent in."""
+    return uuid5(NAMESPACE_URL, f"{within}/{cli_session_id}").hex
+
+
+def _read_together[S, T](read: Callable[[S], T], each: Iterable[S]) -> list[T]:
+    """Return ``read`` of each of ``each``, in order, :data:`_READS` at a time."""
+    with ThreadPoolExecutor(max_workers=_READS) as pool:
+        return list(pool.map(read, each))
 
 
 class _Stood(TypedDict):

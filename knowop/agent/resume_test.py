@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, override
 from uuid import UUID, uuid4
 
 import logging
 import os
 import re
+import threading
 
 from trackinizer.client.conversation import read_part
 from trackinizer.client.errors import ClientError
@@ -100,6 +101,31 @@ class _Stored:
     def get(self, path: str, *, timeout: float | None = None) -> PlainTree:
         del timeout
         raise AssertionError(f"a session with no running agent reads no row: {path}")
+
+
+@dataclass(slots=True, kw_only=True)
+class _Meeting(_Stored):
+    """A session of two parts, neither of which is read until the other is asked for."""
+
+    both: threading.Barrier = field(
+        default_factory=lambda: threading.Barrier(2, timeout=5),
+    )
+
+    @override
+    def read_session_records(
+        self,
+        session_id: UUID,
+        *,
+        part: int = 0,
+        plaintext_only: bool = False,
+    ) -> list[RecordBody]:
+        _ = self.both.wait()
+        return _Stored.read_session_records(
+            self,
+            session_id,
+            part=part,
+            plaintext_only=plaintext_only,
+        )
 
 
 @dataclass(slots=True, kw_only=True)
@@ -379,6 +405,24 @@ class TestTheJournalAProcessWrites:
 
         assert _journal_lines(choice.path) == [*_SAID, *claude, *codex]
 
+    def test_a_session_s_parts_are_read_together_and_restored_in_order(self) -> None:
+        """One after another, a long session's parts keep the person waiting."""
+        stored = _Meeting(
+            parts={
+                part: (f"{uuid4().hex}.jsonl", "sagent", [said])
+                for part, said in enumerate(_SAID)
+            },
+        )
+
+        choice = session_journal(
+            _SESSION_ID,
+            stored.listed(),
+            client=stored,
+            lossy=False,
+        )
+
+        assert _journal_lines(choice.path) == list(_SAID)
+
     def test_a_part_with_no_format_is_left_out(self) -> None:
         notes: list[SessionRecord] = [SystemMessage(content="/effort high")]
         stored = _Stored(
@@ -611,6 +655,37 @@ class TestARestoreBringsBackTheSessionsAgents:
         ]
         assert _journal_lines(at[grandkid_id]) == [_SAID[1]]
         assert tree.rows == [_SESSION_ID, kid_id]
+
+    def test_an_agent_that_saved_nothing_since_a_restore_comes_back_from_the_next(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """No stored part is named for its restored folder, so its id names it."""
+        folder, agent, other = str(uuid4()), uuid4(), uuid4()
+        stood = _running("watcher", "w", _elsewhere(uuid4().hex, folder))
+        root = _Stored(parts={0: (f"{uuid4().hex}.jsonl", "sagent", [*_SAID, stood])})
+        tree = _Tree(
+            sessions={
+                _SESSION_ID: root,
+                other: _Stored(parts={0: (f"{uuid4()}.jsonl", "sagent", [])}),
+                agent: _Stored(parts={0: (f"{folder}.jsonl", "sagent", [_SAID[1]])}),
+            },
+            below={_SESSION_ID: [other, agent]},
+        )
+        first = _restore(tree)
+        [moved] = first.agents
+        # The process stands its agent again where it now runs; the agent says nothing.
+        root.parts[1] = (first.part, "sagent", [_running("watcher", "w", str(moved))])
+        monkeypatch.setattr(resume, "state_dir", lambda: tmp_path / "next-host")
+
+        second = _restore(tree)
+
+        assert second.lost == ()
+        [(path, restored)] = second.agents.items()
+        assert path.parent.parent == second.path.parent
+        assert path.parent.name != moved.parent.name
+        assert (restored.session, _journal_lines(path)) == (agent, [_SAID[1]])
 
     @pytest.mark.parametrize(
         "case",

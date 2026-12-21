@@ -413,11 +413,20 @@ async def test_an_outage_opening_a_child_s_session_is_tried_again(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refused",
+    [
+        ClientError("not yours", status_code=403),
+        ClientError("not yours", status_code=409, code=STALE_PART),
+    ],
+    ids=["refused-key", "continued-elsewhere"],
+)
 async def test_a_child_the_server_refuses_is_let_go_and_the_root_goes_on(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    refused: ClientError,
 ) -> None:
-    store = _Store(start_failing=[ClientError("not yours", status_code=403)] * 9)
+    store = _Store(start_failing=[refused] * 9)
     async with _published(
         tmp_path,
         *_SPAWNS_KID,

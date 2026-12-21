@@ -369,8 +369,9 @@ class _Relay:
         )
         return sent
 
-    async def close(self, code: int) -> None:
-        _ = await self.seen(_is("hello"))
+    async def close(self, code: int, *, at: str = "state") -> None:
+        """Close with ``code`` once the frame ``at`` came: by default, a live agent's."""
+        _ = await self.seen(_is(at))
         assert self.live is not None
         await self.live.close(code=code, reason=f"closed with {code}")
 
@@ -4257,6 +4258,34 @@ async def test_a_run_says_hello_before_it_restores_its_session(
 
     assert code == 1
     assert opened.flags == []
+
+
+@pytest.mark.asyncio
+async def test_a_start_stopped_while_it_restores_ends_at_once_and_stores_nothing(
+    opened: _Opened,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Gone on with, it would open a newer part than the agent started in its place."""
+    restored = threading.Event()
+
+    def restoring(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        _ = restored.wait(5)
+        raise NotResumableError("restored after its stop")
+
+    monkeypatch.setattr(main_module, "session_journal", restoring)
+    async with _relayed() as relay, _serving(relay) as (task, server):
+        await relay.close(CLOSE_ENDED, at="hello")
+        try:
+            code = await _exited(task)
+            still_restoring = not restored.is_set()
+        finally:
+            restored.set()
+
+    assert (code, still_restoring) == (0, True)
+    assert (opened.flags, server.stored) == ([], [])
+    assert f"closed with {CLOSE_ENDED}" in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

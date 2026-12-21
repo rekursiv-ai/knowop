@@ -443,17 +443,22 @@ async def serve(
         ) as socket:
             sys.stdout.write(f"{session_id}\n")
             sys.stdout.flush()
-            ended = await _restored_live(
-                args,
-                offered=offered,
-                socket=socket,
-                session_id=session_id,
-                client=client,
-                tui=tui,
-                host=host,
-                time_limit=time_limit,
-                remote=remote,
-                records_key=records_key,
+            live = asyncio.Event()
+            ended = await first_done(
+                _restored_live(
+                    args,
+                    offered=offered,
+                    socket=socket,
+                    session_id=session_id,
+                    client=client,
+                    tui=tui,
+                    host=host,
+                    time_limit=time_limit,
+                    remote=remote,
+                    records_key=records_key,
+                    live=live,
+                ),
+                _closed_starting(socket, live=live),
             )
     except SocketClosedError as closed:
         sys.stderr.write(f"Error: {closed.reason}\n")
@@ -1210,6 +1215,7 @@ async def _restored_live(
     time_limit: timedelta | None,
     remote: bool,
     records_key: str,
+    live: asyncio.Event,
 ) -> Ended:
     """Restore the session's journal, build its agent, and run it live until it ends."""
     choice = await asyncio.to_thread(_journal, client, session_id, offered=offered)
@@ -1278,6 +1284,7 @@ async def _restored_live(
     ) as o:
         if fresh:
             await model_default(o.agent)
+        live.set()
         return await _live(
             o,
             socket=socket,
@@ -1601,8 +1608,20 @@ def _dropped_output(output: CommandOutput) -> None:
 
 async def _closed(socket: SessionSocket) -> Ended:
     """Return why the process ends, once the socket closes for good."""
-    code = await socket.closed
+    # Shielded: two wait on it, and one that stops waiting would cancel the other's.
+    code = await asyncio.shield(socket.closed)
     return Ended(code=_EXITS[code], reason=socket.reason, stopped=code == CLOSE_ENDED)
+
+
+# Stopped as it restores, a process has said nothing worth storing, and one started in
+# its place may serve the session already: gone on with, it would open a part newer
+# than that one's and end it. A live one halts and uploads first (``_live``).
+async def _closed_starting(socket: SessionSocket, *, live: asyncio.Event) -> Ended:
+    """Return why the process ends, if the socket closes for good before it is live."""
+    ended = await _closed(socket)
+    if live.is_set():
+        await asyncio.get_running_loop().create_future()
+    return ended
 
 
 async def _timed_out(time_limit: timedelta) -> Ended:
