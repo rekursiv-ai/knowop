@@ -105,11 +105,15 @@ class _Stored:
 
 @dataclass(slots=True, kw_only=True)
 class _Meeting(_Stored):
-    """A session of two parts, neither of which is read until the other is asked for."""
+    """A session whose parts are each read only while another is, counting how many are."""
 
     both: threading.Barrier = field(
         default_factory=lambda: threading.Barrier(2, timeout=5),
     )
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    reading: int = 0
+    most: int = 0
+    """The most reads that ran at once."""
 
     @override
     def read_session_records(
@@ -119,7 +123,14 @@ class _Meeting(_Stored):
         part: int = 0,
         plaintext_only: bool = False,
     ) -> list[RecordBody]:
+        with self.lock:
+            self.reading += 1
+            self.most = max(self.most, self.reading)
         _ = self.both.wait()
+        # Held a moment, so reads past the cap would overlap these.
+        _ = threading.Event().wait(0.01)
+        with self.lock:
+            self.reading -= 1
         return _Stored.read_session_records(
             self,
             session_id,
@@ -406,11 +417,12 @@ class TestTheJournalAProcessWrites:
         assert _journal_lines(choice.path) == [*_SAID, *claude, *codex]
 
     def test_a_session_s_parts_are_read_together_and_restored_in_order(self) -> None:
-        """One after another, a long session's parts keep the person waiting."""
+        """One by one they keep the person waiting; all at once they outrun the pool."""
+        said = [UserMessage(content=str(part)) for part in range(10)]
         stored = _Meeting(
             parts={
-                part: (f"{uuid4().hex}.jsonl", "sagent", [said])
-                for part, said in enumerate(_SAID)
+                part: (f"{uuid4().hex}.jsonl", "sagent", [each])
+                for part, each in enumerate(said)
             },
         )
 
@@ -421,7 +433,8 @@ class TestTheJournalAProcessWrites:
             lossy=False,
         )
 
-        assert _journal_lines(choice.path) == list(_SAID)
+        assert _journal_lines(choice.path) == said
+        assert stored.most <= 4
 
     def test_a_part_with_no_format_is_left_out(self) -> None:
         notes: list[SessionRecord] = [SystemMessage(content="/effort high")]
