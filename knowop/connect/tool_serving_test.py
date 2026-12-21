@@ -73,6 +73,7 @@ from websockets.http11 import Response
 from wrapt import lazy_import
 
 import pytest
+import pytest_asyncio
 
 from knowop.connect import tool_serving
 from knowop.connect.tool_serving import (
@@ -88,7 +89,7 @@ _THIS: Final[Path] = Path(__file__).resolve()
 _CWD: Final = _THIS.parent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Coroutine, Generator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Sequence
 
     from sagent.host.server import Host, Server
     from sagent.host.wire import Message
@@ -1215,6 +1216,20 @@ class _HeldWorker:
         await self.stopped.wait()
 
 
+@pytest_asyncio.fixture
+async def held_worker() -> AsyncGenerator[Callable[[], _HeldWorker]]:
+    """Make held workers, and close the writer of each once the test ends."""
+    workers: list[_HeldWorker] = []
+
+    def make() -> _HeldWorker:
+        workers.append(_HeldWorker())
+        return workers[-1]
+
+    yield make
+    for worker in workers:
+        worker.writer.close()
+
+
 async def test_worker_start_failure_releases_its_reservation(
     monkeypatch: pytest.MonkeyPatch,
     relays: _Board,
@@ -1318,12 +1333,13 @@ async def test_shutdown_while_starting_stops_the_new_worker(
 
 async def test_byte_saturation_recovers_when_a_queued_call_is_cancelled(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     monkeypatch.setenv("KNOWOP_TOOL_QUEUED_CALLS", "2")
     monkeypatch.setenv("KNOWOP_TOOL_QUEUED_MIB", "1")
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     rejected = Mock()
@@ -1360,10 +1376,11 @@ async def test_byte_saturation_recovers_when_a_queued_call_is_cancelled(
 async def test_stopping_discards_queued_calls_and_rejects_new_calls(
     monkeypatch: pytest.MonkeyPatch,
     closing_daemon: bool,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     first.writer.write(encoded(_call("running", "Bash")))
@@ -1386,11 +1403,12 @@ async def test_stopping_discards_queued_calls_and_rejects_new_calls(
 
 async def test_dispatch_expires_queued_calls_before_their_timer_runs(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     monkeypatch.setattr(tool_serving, "_QUEUE_SEC", 0.0)
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     first.writer.write(encoded(_call("running", "Bash")))
@@ -1412,10 +1430,11 @@ async def test_dispatch_expires_queued_calls_before_their_timer_runs(
 async def test_unreadable_worker_keeps_its_permit_until_stop_is_confirmed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     permits = tool_serving._CallPermits()
-    broken, waiting = _HeldWorker(), _HeldWorker()
+    broken, waiting = held_worker(), held_worker()
     monkeypatch.setattr(
         tool_serving,
         "scrubbed_host",
@@ -2815,12 +2834,13 @@ async def test_a_folder_that_exists_is_made_again_without_error(
 
 async def test_a_queued_call_due_now_expires_instead_of_running(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     monkeypatch.setattr(tool_serving, "_QUEUE_SEC", 0.0)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: 100.0)
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     first.writer.write(encoded(_call("running", "Bash")))
@@ -2837,8 +2857,9 @@ async def test_a_queued_call_due_now_expires_instead_of_running(
 async def test_a_stopped_worker_frees_exactly_its_resident_slot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
-    child = _HeldWorker()
+    child = held_worker()
     child.stopped.set()
     monkeypatch.setattr(tool_serving, "scrubbed_host", AsyncMock(return_value=child))
     permits = tool_serving._CallPermits()
@@ -2850,10 +2871,11 @@ async def test_a_stopped_worker_frees_exactly_its_resident_slot(
 
 async def test_a_stopped_worker_discards_its_own_queued_calls_and_no_others(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     running = encoded(_call("running", "Bash"))
@@ -2870,10 +2892,11 @@ async def test_a_stopped_worker_discards_its_own_queued_calls_and_no_others(
 
 async def test_a_call_already_running_is_not_queued_again(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     permits = tool_serving._CallPermits()
-    active = _HeldWorker()
+    active = held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     running = encoded(_call("running", "Bash"))
     first.writer.write(running)
@@ -2886,12 +2909,13 @@ async def test_a_call_already_running_is_not_queued_again(
 
 async def test_queued_bytes_add_up_across_queued_calls(
     monkeypatch: pytest.MonkeyPatch,
+    held_worker: Callable[[], _HeldWorker],
 ) -> None:
     monkeypatch.setenv("KNOWOP_TOOL_ACTIVE_CALLS", "1")
     monkeypatch.setenv("KNOWOP_TOOL_QUEUED_CALLS", "3")
     monkeypatch.setenv("KNOWOP_TOOL_QUEUED_MIB", "1")
     permits = tool_serving._CallPermits()
-    active, waiting = _HeldWorker(), _HeldWorker()
+    active, waiting = held_worker(), held_worker()
     first = tool_serving._PermittedHost(active, permits=permits)
     second = tool_serving._PermittedHost(waiting, permits=permits)
     rejected = Mock()
@@ -2909,9 +2933,11 @@ async def test_queued_bytes_add_up_across_queued_calls(
     )
 
 
-async def test_a_rejected_call_names_its_call_only_as_the_result_id() -> None:
+async def test_a_rejected_call_names_its_call_only_as_the_result_id(
+    held_worker: Callable[[], _HeldWorker],
+) -> None:
     worker = tool_serving._PermittedHost(
-        _HeldWorker(),
+        held_worker(),
         permits=tool_serving._CallPermits(),
     )
     worker.reject("c1", outcome="failed", reason="Refused.")
@@ -2920,8 +2946,10 @@ async def test_a_rejected_call_names_its_call_only_as_the_result_id() -> None:
     assert (result.id, result.record.call_id) == ("c1", "")
 
 
-async def test_a_worker_whose_output_failed_is_not_read_again() -> None:
-    broken = _HeldWorker()
+async def test_a_worker_whose_output_failed_is_not_read_again(
+    held_worker: Callable[[], _HeldWorker],
+) -> None:
+    broken = held_worker()
     worker = tool_serving._PermittedHost(broken, permits=tool_serving._CallPermits())
     broken.reader.set_exception(OSError("worker output failed"))
     with pytest.raises(OSError, match="worker output failed"):

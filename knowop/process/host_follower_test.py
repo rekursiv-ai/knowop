@@ -17,6 +17,7 @@ import threading
 
 from sagent.host.wire import (
     MAX_LINE_BYTES,
+    VERSION,
     Call,
     Describe,
     Described,
@@ -225,34 +226,37 @@ class _Daemons:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        hello = await received(reader)
-        assert isinstance(hello, Hello)
-        self.sessions.append(hello.session_id)
-        self.connects[host] = self.connects.get(host, 0) + 1
-        writer.write(
-            encoded(
-                Welcome(
-                    name=host,
-                    resumed=False,
-                    calls=(),
-                    tools={"Bash": _BASH.digest},
+        try:
+            hello = await received(reader)
+            assert isinstance(hello, Hello)
+            self.sessions.append(hello.session_id)
+            self.connects[host] = self.connects.get(host, 0) + 1
+            writer.write(
+                encoded(
+                    Welcome(
+                        name=host,
+                        resumed=False,
+                        calls=(),
+                        tools={"Bash": _BASH.digest},
+                    ),
                 ),
-            ),
-        )
-        while (message := await received(reader)) is not None:
-            if isinstance(message, Describe):
-                writer.write(encoded(Described(id=message.id, spec=_BASH)))
-            elif isinstance(message, Call):
-                self.calls.setdefault(host, []).append(message)
-                self.held.set()
-                if self.answer:
-                    record = ToolMessage(
-                        call_id="",
-                        state="done",
-                        stdout=(f"{host}\n",),
-                        result=BashResult(command=("hostname",), exit_code=0),
-                    )
-                    writer.write(encoded(Result(id=message.id, record=record)))
+            )
+            while (message := await received(reader)) is not None:
+                if isinstance(message, Describe):
+                    writer.write(encoded(Described(id=message.id, spec=_BASH)))
+                elif isinstance(message, Call):
+                    self.calls.setdefault(host, []).append(message)
+                    self.held.set()
+                    if self.answer:
+                        record = ToolMessage(
+                            call_id="",
+                            state="done",
+                            stdout=(f"{host}\n",),
+                            result=BashResult(command=("hostname",), exit_code=0),
+                        )
+                        writer.write(encoded(Result(id=message.id, record=record)))
+        finally:
+            writer.close()
 
     async def dial(self, url: str, *, api_key: str, host: str, limit: int) -> Streams:
         """Reach ``host``'s fake over an in-process socket pair, as a dial would."""
@@ -718,6 +722,36 @@ async def test_each_ask_runs_on_a_daemon_thread_named_for_it() -> None:
         await _waiting(client, 1)
     # The version, the listing, and the wait on the version after it.
     assert client.threads == [("host-list", True)] * 3
+
+
+@pytest.mark.parametrize("hung_up", [True, False], ids=["hung-up", "cancelled"])
+@pytest.mark.asyncio
+async def test_a_fake_host_closes_its_connection_however_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    hung_up: bool,
+) -> None:
+    """One left open is collected during a later test, which can fail for it."""
+    ours, theirs = socket.socketpair()
+    reader, writer = await asyncio.open_connection(sock=ours)
+    # Held to the end: a writer let go closes itself, and warns that it had to.
+    served = await asyncio.open_connection(sock=theirs)
+    async with _daemons(monkeypatch) as daemons:
+        daemons.serving.append(asyncio.create_task(daemons.serve("gx10", *served)))
+        hello = Hello(
+            version=VERSION,
+            token="",
+            session_id="s1",
+            client="laptop",
+            tools=None,
+        )
+        writer.write(encoded(hello))
+        assert isinstance(await received(reader), Welcome)
+        if hung_up:
+            writer.close()
+            _ = await asyncio.wait_for(asyncio.gather(*daemons.serving), 5)
+    writer.close()
+
+    assert theirs.fileno() == -1
 
 
 async def _never_answered() -> Streams:
