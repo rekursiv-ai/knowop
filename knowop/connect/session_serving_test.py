@@ -144,7 +144,7 @@ class _Echoes:
         return said
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def echoes(monkeypatch: pytest.MonkeyPatch) -> _Echoes:
     recorder = _Echoes()
     monkeypatch.setattr(session_serving, "echo", recorder)
