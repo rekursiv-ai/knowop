@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from importlib import metadata
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, override
+from typing import TYPE_CHECKING, Final, Literal, cast, override
 
+import argparse
 import getpass
 import io
 import os
@@ -3891,6 +3892,15 @@ def test_connect_starts_no_agents_for_other_accounts(
     assert host.connects == []
 
 
+def test_connect_reads_an_omitted_server_name_and_log_as_empty_text() -> None:
+    parser = argparse.ArgumentParser()
+    cli._add_connect_arguments(parser)
+
+    read = cast(dict[str, object], vars(parser.parse_args([])))
+
+    assert (read["target"], read["name"], read["log_file"]) == ("", "", "")
+
+
 _CONNECT_HELP: Final = """\
 usage: knowop connect [-h] [--name NAME] [--no-exec] [--sandbox] [--jobs] [--job-results-max SIZE] [--foreground] [--force-user-env] [--follow] [ORG|URL]
 
@@ -3904,7 +3914,7 @@ options:
   -h, --help            show this help message and exit
   --name NAME           the host's name, kept for that server so later commands use it; default the name kept, else this computer's short host name
   --no-exec             serve terminals only: run no tool and start no agent here for the server
-  --sandbox             record that this computer is disposable
+  --sandbox             record that this computer is disposable; it adds no isolation
   --jobs                also run the jobs your account sends here with knowop job submit --host NAME, each in a fresh worktree of its pushed commit under a memory cap; needs systemd's user manager
   --job-results-max SIZE
                         with --jobs: the most result bytes one job sends back (default 256M); larger results stay on this computer

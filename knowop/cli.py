@@ -505,7 +505,7 @@ def _add_connect_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--sandbox",
         action="store_true",
-        help="record that this computer is disposable",
+        help="record that this computer is disposable; it adds no isolation",
     )
     parser.add_argument(
         "--jobs",

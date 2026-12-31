@@ -30,7 +30,7 @@ call, and what a tool left running in the background goes on. It also starts age
 processes (``session_serving.py``), which outlive it.
 
 Each connect also records whether the person declared this computer a sandbox, a
-disposable computer where agents may act freely (:func:`is_sandbox`).
+disposable computer; the record isolates nothing (:func:`is_sandbox`).
 """
 
 from __future__ import annotations
@@ -233,7 +233,7 @@ def connect(
         return
     set_sandbox(on=sandbox)
     if sandbox:
-        echo("sandbox: on (agents on this computer act without asking)")
+        echo("sandbox: on (recorded as disposable; this adds no isolation)")
     # The facts ride the first heartbeat only, and not after a join, which stored them.
     ending = daemon(saved, facts=facts if rejoin else None, rejoin=rejoin)
     if ending == "stale":
@@ -305,7 +305,7 @@ def set_sandbox(*, on: bool) -> None:
     its name from ever being a server's.
 
     Args:
-      on: Whether agents on this computer may act freely.
+      on: Whether the person declared it disposable.
 
     """
     path = state_dir() / "rekursiv-ai" / "trax" / "hosts" / ".sandbox"

@@ -177,6 +177,13 @@ def test_a_first_connect_with_sandbox_records_it_beside_the_credentials_and_says
     assert lines[2:] == ["taken over: host box-1 is served by a newer connect"]
 
 
+def test_the_sandbox_record_makes_its_directory_readable_by_its_owner_alone() -> None:
+    set_sandbox(on=True)
+
+    hosts = state_dir() / "rekursiv-ai" / "trax" / "hosts"
+    assert stat.S_IMODE(hosts.stat().st_mode) == 0o700
+
+
 def test_a_heartbeat_taken_over_names_its_host_and_ends_as_taken_over() -> None:
     fake = _FakeServer(beats=[_TAKEN])
     instance = uuid.uuid4()
