@@ -110,8 +110,11 @@ has the rest.
   (`issue 7 requires issue 5`, `... del`), claim the next issue (`next owner
   to lead-7`), delete a row (`issue 7 del`; the server lets the person's
   account delete its own unclaimed rows). `command` (required) is as for
-  `trax.read`. Each change is recorded as you, this agent; the server keeps
-  it to what the person may write. Refused, with nothing written: a bulk
+  `trax.read`. Lists and tabs cut a title after its first words, so lead with
+  what tells the row from its siblings, and label its category instead of
+  opening with it: `Tile cache misses on resize`, not `Bug report: tile cache`.
+  Each change is recorded as you, this agent; the server keeps it to what the
+  person may write. Refused, with nothing written: a bulk
   edit's `--makeitso` (without it a bulk edit only previews), and `--as`.
 
 Commands:
